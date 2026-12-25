@@ -1,0 +1,17 @@
+{
+	"name": "svelte-box",
+	"version": "0.1.0",
+	"type": "module",
+	"svelte": "./index.js",
+	"exports": {
+		".": { "svelte": "./index.js", "default": "./index.js" },
+		"./client": "./client.js",
+		"./server": "./server.js",
+		"./vite": "./vite.js"
+	},
+	"peerDependencies": {
+		"@sveltejs/vite-plugin-svelte": "^7.4.0",
+		"svelte": "^5.0.0",
+		"vite": "^8.0.0"
+	}
+}

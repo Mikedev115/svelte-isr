@@ -17,7 +17,7 @@ export default svelteIsr({ media: 'media' });
 
 หลังบ้านรับไฟล์จากผู้ใช้ตามปกติ ตรวจ login แล้วส่งต่อให้ `svelte-isr` แปลง
 
-```python
+```text
 @app.post("/admin/photo")
 def set_photo(user: User, photo: UploadFile):
     saved = httpx.post(
@@ -30,7 +30,7 @@ def set_photo(user: User, photo: UploadFile):
     save_to_database(saved.json()["media"])   # "media:cc02f8ca188b167c775a7101b5d767d1"
 ```
 
-```go
+```text
 request, _ := http.NewRequest("POST", "http://127.0.0.1:3000/_isr/media", file)
 request.Header.Set("Authorization", "Bearer "+os.Getenv("SVELTE_ISR_TOKEN"))
 response, err := http.DefaultClient.Do(request)

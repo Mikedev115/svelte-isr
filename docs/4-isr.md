@@ -27,14 +27,14 @@ export default svelteIsr({
 
 หน้าไหนใช้ข้อมูลอะไร ให้หลังบ้านติดป้าย (tag) ไว้
 
-```http
+```text
 X-Svelte-Page: Product
 X-Isr-Tags: products, product-7
 ```
 
 พอข้อมูลเปลี่ยน ใส่ header เดียวในคำตอบของคำขอที่เปลี่ยนมัน
 
-```http
+```text
 HTTP/1.1 303 See Other
 Location: /admin
 X-Isr-Expire: product-7
@@ -42,7 +42,7 @@ X-Isr-Expire: product-7
 
 ทุกหน้าที่มีป้ายนั้นอัปเดตพร้อมกัน ไม่ต้องเรียก API เพิ่ม และไม่ต้องใช้รหัสลับ ตัวอย่างเต็มใน Go
 
-```go
+```text
 func setPrice(w http.ResponseWriter, r *http.Request) {
 	save(r.FormValue("id"), r.FormValue("price"))   // บันทึกก่อน
 	w.Header().Set("X-Isr-Expire", "products")      // แล้วค่อยสั่ง

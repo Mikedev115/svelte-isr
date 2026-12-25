@@ -77,7 +77,7 @@ sudo systemctl enable --now my-shop-web
 
 ## Docker
 
-```docker title="Dockerfile"
+```text title="Dockerfile"
 FROM node:22 AS build
 WORKDIR /app
 COPY package*.json .npmrc ./

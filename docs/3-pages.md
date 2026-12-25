@@ -17,7 +17,7 @@ web/
 
 ที่อยู่หน้าเว็บ (URL) กำหนดในหลังบ้าน ไม่ต้องบอกหน้าบ้านซ้ำ
 
-```python
+```text
 @app.get("/product/{id}")
 def product(id: int):
     return page("Product", product=find(id))

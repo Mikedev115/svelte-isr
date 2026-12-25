@@ -14,7 +14,7 @@ summary: หน้าบ้านเป็น Svelte หลังบ้านเ
 
 หลังบ้านตอบ JSON แล้วบอกชื่อหน้าใน header
 
-```http
+```text
 HTTP/1.1 200 OK
 Content-Type: application/json
 X-Svelte-Page: Home
@@ -84,7 +84,7 @@ export default svelteIsr({
 
 ### Go
 
-```go title="backend/main.go"
+```text title="backend/main.go"
 package main
 
 import (
@@ -114,7 +114,7 @@ func main() {
 
 ### Python
 
-```python title="backend/main.py"
+```text title="backend/main.py"
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 

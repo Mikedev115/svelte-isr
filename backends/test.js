@@ -3,7 +3,7 @@
 // Needs `npm run build` in web/, a backend that starts with the commands below,
 // and SVELTE_ISR_BIN if no release has been downloaded.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -27,12 +27,14 @@ const post = (url, body, headers = login) =>
 	fetch(SITE + url, { method: 'POST', body, headers, redirect: 'manual' });
 
 function run([command, ...args], cwd) {
-	const child = spawn(command, args, { cwd, env, stdio: ['ignore', 'ignore', 'inherit'], detached: true });
+	const windows = process.platform === 'win32';
+	const child = spawn(command, args, { cwd, env, stdio: ['ignore', 'ignore', 'inherit'], detached: !windows });
 	return () =>
 		new Promise((resolve) => {
 			child.once('exit', resolve);
 			// the whole group, because `go run` and `npm` start another process
-			process.kill(-child.pid);
+			if (windows) execFileSync('taskkill', ['/pid', String(child.pid), '/t', '/f'], { stdio: 'ignore' });
+			else process.kill(-child.pid);
 		});
 }
 

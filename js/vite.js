@@ -120,7 +120,9 @@ export function pageNames(pages) {
 	return names;
 }
 
-export const file = (pages, name) => JSON.stringify(path.resolve(pages, `${name}.svelte`));
+/** With `/`, also on Windows, as Vite writes paths. */
+export const file = (pages, name) =>
+	JSON.stringify(path.resolve(pages, `${name}.svelte`).replaceAll('\\', '/'));
 
 /** Serves the entries above, so that nobody has to write them. */
 function virtual(lines) {

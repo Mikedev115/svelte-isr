@@ -77,6 +77,8 @@ SvelteKit ไม่มี ISR ในตัวเมื่อรันบนเ�
 
 ทดสอบด้วย `cargo test --features server` (ต้องมี ffmpeg)
 
+**ออกรุ่นใหม่:** แก้เลขรุ่นใน `package.json` และ `Cargo.toml` ให้ตรงกัน รัน `cargo check` เพื่ออัปเดต `Cargo.lock` แล้ว push ขึ้น `main` ถ้าเทสต์ผ่านครบทุกระบบ GitHub จะสร้าง tag และ release ให้เอง
+
 ## License
 
 [MIT](LICENSE)

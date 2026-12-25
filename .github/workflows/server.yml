@@ -1,11 +1,10 @@
 # Tests everything, and builds the server program for each system.
-# A tag such as v0.1.0 also puts the programs on the Releases page, where
-# `npx svelte-isr start` downloads them.
+# When main has a version that was never released, and all of it works, this also
+# makes the release, where `npx svelte-isr start` downloads the program.
 name: server
 on:
   push:
     branches: [main]
-    tags: ["v*"]
     paths: [src/**, js/**, tests/**, backends/**, Cargo.*, package.json, .github/workflows/server.yml]
   pull_request:
   workflow_dispatch:
@@ -85,23 +84,37 @@ jobs:
           archive: false
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     needs: [test, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
+      - id: version
+        run: |
+          version=$(jq -r .version package.json)
+          if ! grep -qx "version = \"$version\"" Cargo.toml; then
+            echo "::error::package.json has version $version, and Cargo.toml another one"
+            exit 1
+          fi
+          released=$(git ls-remote --tags origin "refs/tags/v$version")
+          if [ -n "$released" ]; then
+            echo "v$version is already released"
+          else
+            echo "new=v$version" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.version.outputs.new
+        uses: actions/download-artifact@v8
         with:
           path: programs
           merge-multiple: true
-      - run: |
-          version=${GITHUB_REF_NAME#v}
-          test "$version" = "$(jq -r .version package.json)"
-          grep -qx "version = \"$version\"" Cargo.toml
+      - if: steps.version.outputs.new
+        run: |
           find programs -name '*.gz' -exec mv {} . \;
+          test "$(ls svelte-isr-*.gz | wc -l)" = 5
           sha256sum svelte-isr-*.gz > checksums.txt
-          gh release create "$GITHUB_REF_NAME" svelte-isr-*.gz checksums.txt --generate-notes
+          gh release create "$VERSION" svelte-isr-*.gz checksums.txt --target "$GITHUB_SHA" --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.new }}

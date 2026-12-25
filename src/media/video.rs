@@ -31,10 +31,10 @@ struct File {
 
 impl Meta {
     pub fn describe(self, id: &str, url: &str) -> super::Video {
-        let sources = self.files.into_iter().map(|file| Source {
-            src: format!("{url}/{id}/{}", file.name),
-            r#type: file.r#type,
-        });
+        let sources = self
+            .files
+            .into_iter()
+            .map(|file| Source { src: format!("{url}/{id}/{}", file.name), r#type: file.r#type });
         super::Video {
             id: id.to_owned(),
             width: self.width,
@@ -193,14 +193,7 @@ impl Store {
         let r#type = mime(&info).ok_or_else(|| Error::Broken("unexpected codec".into()))?;
         let size = fs::metadata(&part).await?.len();
         fs::rename(part, dir.join(name)).await?;
-        Ok((
-            File {
-                name: name.to_owned(),
-                r#type,
-            },
-            size,
-            seconds(&info),
-        ))
+        Ok((File { name: name.to_owned(), r#type }, size, seconds(&info)))
     }
 }
 
@@ -254,11 +247,7 @@ fn stream<'a>(info: &'a Value, kind: &str) -> Option<&'a Value> {
 }
 
 fn seconds(info: &Value) -> Option<f64> {
-    info["format"]["duration"]
-        .as_str()?
-        .parse()
-        .ok()
-        .filter(|seconds| *seconds > 0.0)
+    info["format"]["duration"].as_str()?.parse().ok().filter(|seconds| *seconds > 0.0)
 }
 
 /// The largest size within 1080p, upright or sideways. Codecs need even numbers.

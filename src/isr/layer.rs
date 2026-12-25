@@ -10,8 +10,8 @@ use bytes::Bytes;
 use http::{
     HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode, Uri,
     header::{
-        CACHE_CONTROL, CONNECTION, CONTENT_LENGTH, ETAG, IF_NONE_MATCH, SET_COOKIE,
-        TRANSFER_ENCODING, VARY,
+        ACCEPT_ENCODING, CACHE_CONTROL, CONNECTION, CONTENT_ENCODING, CONTENT_LENGTH, ETAG,
+        IF_NONE_MATCH, SET_COOKIE, TRANSFER_ENCODING, VARY,
     },
     request::Parts,
 };
@@ -93,10 +93,7 @@ impl<S> Layer<S> for IsrLayer {
     type Service = IsrService<S>;
 
     fn layer(&self, inner: S) -> Self::Service {
-        IsrService {
-            inner,
-            options: self.0.clone(),
-        }
+        IsrService { inner, options: self.0.clone() }
     }
 }
 
@@ -149,9 +146,7 @@ where
                 let mut inner = inner.clone();
                 let request = Request::from_parts(shared.clone(), ReqBody::default());
                 async move {
-                    std::future::poll_fn(|cx| inner.poll_ready(cx))
-                        .await
-                        .map_err(Into::into)?;
+                    std::future::poll_fn(|cx| inner.poll_ready(cx)).await.map_err(Into::into)?;
                     let response = inner.call(request).await.map_err(Into::into)?;
                     into_page(response, max).await
                 }
@@ -255,13 +250,7 @@ where
         headers.remove(name);
     }
 
-    Ok(Page {
-        status: parts.status,
-        headers,
-        body,
-        revalidate,
-        tags,
-    })
+    Ok(Page { status: parts.status, headers, body, revalidate, tags })
 }
 
 fn respond(
@@ -269,38 +258,58 @@ fn respond(
     options: &Options,
     served: Result<Served, RenderError>,
 ) -> Response<Full<Bytes>> {
-    let (page, etag, status) = match served {
-        Ok(served) => (served.page, Some(served.etag), served.status.as_str()),
-        Err(RenderError::Response(page)) => (page, None, "ERROR"),
+    let accepted = parts.headers.get(ACCEPT_ENCODING);
+    let accepted = accepted.and_then(|value| value.to_str().ok()).unwrap_or_default();
+    let mut encoding = None;
+    let mut varies = false;
+    let (page, body, etag, status) = match served {
+        Ok(served) => {
+            let mut body = served.page.body.clone();
+            let mut etag = served.etag;
+            varies = served.compressed.len() > 0;
+            if let Some((name, smaller)) = served.compressed.pick(accepted) {
+                body = smaller.clone();
+                // different bytes need a different tag
+                let tag = etag.to_str().expect("made from hex").trim_matches('"');
+                etag = HeaderValue::from_str(&format!("\"{tag}-{name}\"")).expect("still valid");
+                encoding = Some(name);
+            }
+            (served.page, body, Some(etag), served.status.as_str())
+        }
+        Err(RenderError::Response(page)) => {
+            let body = page.body.clone();
+            (page, body, None, "ERROR")
+        }
         Err(error) => {
             let mut page = Page::html(Bytes::new());
             page.status = match error {
                 RenderError::TimedOut => StatusCode::GATEWAY_TIMEOUT,
                 _ => StatusCode::INTERNAL_SERVER_ERROR,
             };
-            (Arc::new(page), None, "ERROR")
+            (Arc::new(page), Bytes::new(), None, "ERROR")
         }
     };
 
     let unchanged = page.status == StatusCode::OK
-        && etag
-            .as_ref()
-            .is_some_and(|etag| matches_etag(&parts.headers, etag));
+        && etag.as_ref().is_some_and(|etag| matches_etag(&parts.headers, etag));
+    let length = body.len();
 
     let mut response = Response::new(if parts.method == Method::HEAD || unchanged {
         Full::default()
     } else {
-        Full::new(page.body.clone())
+        Full::new(body)
     });
-    *response.status_mut() = if unchanged {
-        StatusCode::NOT_MODIFIED
-    } else {
-        page.status
-    };
+    *response.status_mut() = if unchanged { StatusCode::NOT_MODIFIED } else { page.status };
 
     let headers = response.headers_mut();
     *headers = page.headers.clone();
     headers.insert(X_ISR, HeaderValue::from_static(status));
+    if let Some(encoding) = encoding {
+        headers.insert(CONTENT_ENCODING, HeaderValue::from_static(encoding));
+    }
+    if varies {
+        headers.append(VARY, HeaderValue::from_name(ACCEPT_ENCODING));
+    }
     match etag {
         Some(etag) => {
             headers.insert(ETAG, etag);
@@ -308,9 +317,7 @@ fn respond(
             // With the ETag that costs a 304 without a body.
             headers
                 .entry(CACHE_CONTROL)
-                .or_insert(HeaderValue::from_static(
-                    "public, max-age=0, must-revalidate",
-                ));
+                .or_insert(HeaderValue::from_static("public, max-age=0, must-revalidate"));
         }
         None => {
             headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -320,19 +327,15 @@ fn respond(
         headers.append(VARY, HeaderValue::from_name(name.clone()));
     }
     if parts.method == Method::HEAD && !unchanged {
-        headers.insert(CONTENT_LENGTH, page.body.len().into());
+        headers.insert(CONTENT_LENGTH, length.into());
     }
     response
 }
 
 fn matches_etag(headers: &HeaderMap, etag: &HeaderValue) -> bool {
-    headers
-        .get_all(IF_NONE_MATCH)
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .any(|value| {
-            value.split(',').map(str::trim).any(|candidate| {
-                candidate == "*" || candidate.strip_prefix("W/").unwrap_or(candidate) == etag
-            })
+    headers.get_all(IF_NONE_MATCH).iter().filter_map(|value| value.to_str().ok()).any(|value| {
+        value.split(',').map(str::trim).any(|candidate| {
+            candidate == "*" || candidate.strip_prefix("W/").unwrap_or(candidate) == etag
         })
+    })
 }

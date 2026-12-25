@@ -1,0 +1,6 @@
+{
+	"private": true,
+	"type": "module",
+	"scripts": { "build": "next build", "start": "next start -p 4002" },
+	"dependencies": { "next": "16.5.3", "react": "19.3.1", "react-dom": "19.3.1" }
+}

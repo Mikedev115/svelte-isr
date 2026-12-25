@@ -1,82 +1,73 @@
-# svelte-box
+# svelte-isr
 
-ทุกอย่างที่ Svelte ต้องมีรอบตัว รวมในไลบรารี Rust ตัวเดียว ไม่ใช้ SvelteKit และไม่ต้องมี Node ตอนรัน
+หน้า Svelte ที่เสิร์ฟจาก Rust พร้อม ISR (เก็บหน้าไว้แจก แล้วทำหน้าใหม่เบื้องหลัง) รูป และวิดีโอ ไม่ใช้ SvelteKit และไม่ต้องมี Node บนเซิร์ฟเวอร์
 
-| ส่วน | ทำอะไร | ชื่อ feature |
-|---|---|---|
-| `Web` | เรนเดอร์หน้า Svelte จาก Rust ต่อ CSS/JS และข้อมูลให้เอง | `web` |
-| `Isr` | เก็บหน้าไว้ แล้วอัปเดตเบื้องหลัง | `isr` |
-| `Media` | รูปทุกนามสกุลเป็น WebP, วิดีโอทุกนามสกุลเป็น MP4 | `media` |
+*Serve Svelte pages from Rust, with ISR, image and video conversion built in. No SvelteKit, no Node at runtime. The documentation is in Thai.*
 
-เปิดมาครบทุกส่วน ถ้าอยากได้บางส่วน:
-
-```toml
-svelte-box = { path = "../svelte-box", default-features = false, features = ["media"] }
-```
-
-## ฝั่ง Rust
+**[เริ่มต้นใช้งาน](docs/1-start.md)** · [Svelte ใน 10 นาที](docs/2-svelte.md) · [หน้าเว็บ](docs/3-pages.md) · [ISR](docs/4-isr.md) · [รูปและวิดีโอ](docs/5-media.md) · [ขึ้นเซิร์ฟเวอร์จริง](docs/6-deploy.md) · [ค่าทั้งหมด](docs/7-reference.md) · [แก้ปัญหา](docs/8-help.md)
 
 ```rust
-use svelte_box::{Isr, IsrLayer, Media, Web, media};
+let router = Router::new()
+    .route("/", get(home))
+    .route_layer(IsrLayer::new(isr))
+    .nest_service("/assets", web.assets())
+    .with_state(web);
 
-let isr = Isr::default();
-let web = Web::load("dist")?;
-
-// วิดีโอแปลงเสร็จเมื่อไร หน้าที่ใช้วิดีโอนั้นอัปเดตเอง
-let pages = isr.clone();
-let config = media::Config::new("media").on_change(move |tag| pages.revalidate_tag(tag));
-let media = Media::with_config(config).await?;
-
-let asset = media.save(upload).await?;       // จากฟอร์มอัปโหลด
-let asset = media.save_file("cat.heic").await?; // จากไฟล์ในเครื่อง
-asset.id();                                  // เก็บค่านี้ในฐานข้อมูล
-let asset = media.get(id).await?;            // เรียกกลับมาใช้
-
-web.page("Home", &json!({ "photo": asset })).await.tag("home").tag(asset.tag());
-
-isr.revalidate_tag("home"); // คนถัดไปเห็นของเก่าทันที ของใหม่ตามมา (บทความ, รายการ)
-isr.expire_tag("home");     // คนถัดไปรอของใหม่ ไม่มีทางเห็นของเก่า (ราคา, ของที่ลบ)
+async fn home(State(web): State<Web>) -> impl IntoResponse {
+    let products = products_from_database().await;
+    web.page("Home", &json!({ "products": products })).await.tag("products")
+}
 ```
-
-## ฝั่ง Svelte
 
 ```svelte
 <script>
-	import { Image, Video } from 'svelte-box';
-	let { photo, clip } = $props();
+	import { Image } from 'svelte-isr';
+	let { products } = $props();
 </script>
 
-<Image image={photo} alt="แมวบนโซฟา" />
-<Video video={clip}>
-	{#snippet processing()}กำลังแปลงวิดีโอ…{/snippet}
-</Video>
+{#each products as product (product.id)}
+	<Image image={product.photo} alt={product.name} />
+{/each}
 ```
 
-ใส่ `priority` ให้รูปใหญ่บนสุดของหน้า รูปอื่นจะโหลดเมื่อเลื่อนถึง
+## ได้อะไรบ้าง
 
-## ต้องติดตั้ง
+| ส่วน | ทำอะไร | feature |
+|---|---|---|
+| `Web` | เรนเดอร์ Svelte ในโปรแกรม Rust แยก CSS/JS ตามหน้า ฝัง CSS และบีบอัดให้ | `web` |
+| `Isr` | เก็บหน้าไว้แจก อัปเดตเบื้องหลัง สั่งอัปเดตด้วยป้าย และยังเปิดได้ตอนฐานข้อมูลล่ม | `isr` |
+| `Media` | HEIC, PNG, TIFF ฯลฯ เป็น WebP หลายขนาด วิดีโอเป็น MP4 ด้วย ffmpeg | `media` |
 
-- **ffmpeg** สำหรับวิดีโอ, GIF เคลื่อนไหว และ AVIF (`apt install ffmpeg`) รูปแบบอื่นรวมถึง HEIC ไม่ต้องใช้
-- **Node** เฉพาะตอน build หน้าเว็บ
+## ตัวเลข
 
-## ข้อควรระวัง
+ร้านค้า 12 สินค้าหน้าเดียวกัน บนเครื่อง 4 คอร์ [วิธีวัดและข้อควรระวัง](bench/README.md)
 
-- `IsrLayer` ใช้กับหน้าที่ทุกคนเห็นเหมือนกันเท่านั้น มันตัด cookie, `Authorization` และ query ที่ไม่ได้ระบุไว้ออกก่อนเรนเดอร์
-  แต่**ไม่ตัด request extension** (ข้อมูลที่ middleware แนบมา) อย่าอ่านข้อมูลผู้ใช้จากตรงนั้น
-- อย่าเก็บข้อมูลผู้ใช้ในตัวแปรระดับ `<script module>` เพราะทุกคนใช้ตัวแปรเดียวกันบนเซิร์ฟเวอร์
-- หน้าที่ ISR เก็บอยู่ในแรม และโฟลเดอร์ media ใช้ได้ทีละโปรเซส จึงเหมาะกับเซิร์ฟเวอร์เครื่องเดียว
-- `await` ในคอมโพเนนต์ยังใช้ตอนเรนเดอร์บนเซิร์ฟเวอร์ไม่ได้ ให้โหลดข้อมูลใน Rust แล้วส่งเป็น props
-- คอมโพเนนต์ที่วนไม่รู้จบจะทำให้ตัวเรนเดอร์ค้างไปหนึ่งตัวจนกว่าจะเริ่มโปรแกรมใหม่
-- ไฟล์ต้นฉบับเก็บไว้แต่ไม่เปิดให้ดาวน์โหลด เพราะมือถือใส่พิกัดสถานที่ไว้ในรูป
-- ไม่รับ SVG เพราะฝังสคริปต์อันตรายได้
-- บน Linux ให้ตั้ง `MALLOC_ARENA_MAX=2` ก่อนรัน: ตอนอัปรูป 12 ล้านพิกเซล 4 รูปพร้อมกัน แรมสูงสุดลดจาก 812 เหลือ 402 MB
+| | svelte-isr | Next.js 16 | SvelteKit 3 |
+|---|---|---|---|
+| ภาพใหญ่สุดขึ้นจอ (เน็ตมือถือช้า) | **1,116 ms** | 1,524 ms | 1,172 ms |
+| ปุ่มกดได้ | 806 ms | 2,203 ms | **632 ms** |
+| JavaScript | **17 KB** | 145 KB | 38 KB |
+| รวมทั้งหน้า | 327 KB | 453 KB | **266 KB** |
+| ครั้ง/วินาที ต่อ 1 คอร์ | **32,201** | 1,049 | 437 |
 
-## ลองใช้
+SvelteKit ไม่มี ISR ในตัวเมื่อรันบนเซิร์ฟเวอร์เอง จึงเรนเดอร์ทุกครั้ง
 
-```sh
-cd demo
-npm install && npm run build
-MALLOC_ARENA_MAX=2 cargo run --release   # http://127.0.0.1:3000
-```
+## ควรรู้ก่อนใช้
 
-ทดสอบ: `cargo test` (ต้องมี ffmpeg)
+- รุ่น 0.1 ยังไม่มีเว็บใหญ่ใช้จริง
+- ออกแบบมาสำหรับเซิร์ฟเวอร์เครื่องเดียว หน้าที่เก็บอยู่ในแรม
+- `IsrLayer` ใช้กับหน้าที่ทุกคนเห็นเหมือนกันเท่านั้น [อ่านเหตุผล](docs/4-isr.md#อย่าใช้กับหน้าส่วนตัว)
+- ใช้ `await` ในคอมโพเนนต์ไม่ได้ ดึงข้อมูลใน Rust แล้วส่งเป็น props
+- คอมโพเนนต์ที่วนไม่รู้จบจะทำให้ตัวเรนเดอร์ค้างไปหนึ่งตัวจนกว่าจะเปิดโปรแกรมใหม่
+- ยังไม่มีโหมดที่หน้าเว็บอัปเดตเองตอนบันทึกไฟล์
+
+## ในรีโปนี้
+
+| โฟลเดอร์ | |
+|---|---|
+| `src/`, `js/` | ไลบรารีฝั่ง Rust และฝั่ง Svelte |
+| `demo/` | ตัวอย่างเต็ม: `npm install && npm run build && cargo run --release` |
+| `docs/`, `site/` | เอกสาร และเว็บที่สร้างจากเอกสาร: `cd site && npm ci && npm run build` |
+| `bench/` | การวัดทั้งหมด |
+
+ทดสอบด้วย `cargo test` (ต้องมี ffmpeg)

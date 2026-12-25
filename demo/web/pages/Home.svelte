@@ -1,5 +1,5 @@
 <script>
-	import { Image, Video } from 'svelte-box';
+	import { Image, Video } from 'svelte-isr';
 
 	let { products, gallery } = $props();
 </script>

@@ -4,6 +4,7 @@
 //! [`IsrLayer`] puts it in front of a Tower/Axum service.
 
 mod cache;
+mod compress;
 mod layer;
 mod tags;
 

@@ -35,11 +35,8 @@ pub(super) struct Meta {
 impl Meta {
     pub fn describe(self, id: &str, url: &str) -> super::Image {
         let file = |width: &u32| format!("{url}/{id}/{width}.webp");
-        let srcset: Vec<_> = self
-            .widths
-            .iter()
-            .map(|width| format!("{} {width}w", file(width)))
-            .collect();
+        let srcset: Vec<_> =
+            self.widths.iter().map(|width| format!("{} {width}w", file(width))).collect();
         // for the few browsers and crawlers that ignore `srcset`
         let default = self.widths.iter().rfind(|width| **width <= 1280);
         super::Image {
@@ -64,10 +61,7 @@ pub(super) enum Kind {
 pub(super) fn sniff(head: &[u8]) -> Option<Kind> {
     if head.get(4..8) == Some(b"ftyp") {
         // the main brand, a version number, then compatible brands
-        let brands = head
-            .get(8..12)
-            .into_iter()
-            .chain(head.get(16..)?.chunks_exact(4));
+        let brands = head.get(8..12).into_iter().chain(head.get(16..)?.chunks_exact(4));
         return brands.into_iter().find_map(|brand| match brand {
             b"avif" | b"avis" => Some(Kind::Avif),
             b"heic" | b"heix" | b"heim" | b"heis" | b"hevc" | b"hevx" => Some(Kind::Heic),
@@ -150,8 +144,23 @@ pub(super) async fn encode_poster(png: PathBuf, webp: PathBuf, quality: f32) -> 
 async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, Error> + Send + 'static,
 ) -> Result<T, Error> {
-    let result = tokio::task::spawn_blocking(work).await;
+    let result = tokio::task::spawn_blocking(move || {
+        let result = work();
+        release_memory();
+        result
+    })
+    .await;
     result.unwrap_or_else(|_| Err(Error::Broken("the decoder crashed".into())))
+}
+
+/// Gives the memory of decoded images back to the system. glibc otherwise keeps
+/// hundreds of megabytes for later, which is all there is on a small server.
+fn release_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: takes no pointers, and may be called from any thread
+    unsafe {
+        libc::malloc_trim(0);
+    }
 }
 
 struct Picture {
@@ -214,10 +223,8 @@ fn decode(kind: Kind, data: &[u8], max_pixels: u64) -> Result<Picture, Error> {
     } else {
         DynamicImage::from(pixels.into_rgb8())
     };
-    let lossless = matches!(
-        kind,
-        Kind::Common(ImageFormat::Png | ImageFormat::Bmp | ImageFormat::Gif)
-    );
+    let lossless =
+        matches!(kind, Kind::Common(ImageFormat::Png | ImageFormat::Bmp | ImageFormat::Gif));
     Ok(Picture {
         graphic: lossless && has_few_colors(&pixels),
         // the pixels are RGB now, so a CMYK or grey profile no longer fits
@@ -243,13 +250,9 @@ impl Picture {
                 let webp = self.encode(width, config.image_quality)?;
                 Ok(std::fs::write(dir.join(format!("{width}.webp")), webp)?)
             };
-            let jobs: Vec<_> = widths
-                .iter()
-                .map(|w| scope.spawn(move || encode(*w)))
-                .collect();
+            let jobs: Vec<_> = widths.iter().map(|w| scope.spawn(move || encode(*w))).collect();
             jobs.into_iter().try_for_each(|job| {
-                job.join()
-                    .unwrap_or(Err(Error::Broken("encoder crashed".into())))
+                job.join().unwrap_or(Err(Error::Broken("encoder crashed".into())))
             })
         })?;
         Ok(self.meta(widths))
@@ -260,12 +263,7 @@ impl Picture {
             .then(|| self.resize(16))
             .map(|tiny| encoder(&tiny).encode(40.0))
             .map(|webp| format!("data:image/webp;base64,{}", STANDARD.encode(&*webp)));
-        Meta {
-            width: self.pixels.width(),
-            height: self.pixels.height(),
-            widths,
-            placeholder,
-        }
+        Meta { width: self.pixels.width(), height: self.pixels.height(), widths, placeholder }
     }
 
     fn resize(&self, width: u32) -> DynamicImage {
@@ -274,9 +272,7 @@ impl Picture {
         }
         let height = scaled(self.pixels.height(), width, self.pixels.width());
         let mut small = DynamicImage::new(width, height, self.pixels.color());
-        Resizer::new()
-            .resize(&self.pixels, &mut small, None)
-            .expect("both have the same layout");
+        Resizer::new().resize(&self.pixels, &mut small, None).expect("both have the same layout");
         small
     }
 

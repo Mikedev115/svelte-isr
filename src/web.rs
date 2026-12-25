@@ -2,7 +2,7 @@
 //!
 //! ```no_run
 //! # async fn example() {
-//! use svelte_box::Web;
+//! use svelte_isr::Web;
 //!
 //! let web = Web::load("dist").unwrap(); // what `vite build` made
 //! let page = web.page("Product", &serde_json::json!({ "name": "coffee" })).await;
@@ -11,18 +11,23 @@
 //! ```
 
 use std::{
+    collections::HashMap,
+    convert::Infallible,
     fmt, fs,
-    path::Path,
+    future::Future,
+    path::{Path, PathBuf},
+    pin::Pin,
     sync::{Arc, Mutex, mpsc},
+    task::{Context, Poll},
     thread,
 };
 
 use axum_core::response::{IntoResponse, Response};
 use deno_core::{JsRuntime, RuntimeOptions, v8};
-use http::{HeaderValue, StatusCode, header};
-use serde::Serialize;
-use serde_json::Value;
+use http::{HeaderValue, Request, StatusCode, header};
+use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
+use tower_http::services::ServeDir;
 
 const TEMPLATE: &str = r#"<!doctype html>
 <html>
@@ -52,9 +57,10 @@ impl std::error::Error for Error {}
 #[derive(Clone)]
 pub struct Web {
     jobs: mpsc::Sender<Job>,
-    /// Tags for the scripts and styles that Vite built.
-    assets: Arc<str>,
+    /// For each page, the tags for its scripts and styles.
+    assets: Arc<HashMap<String, String>>,
     template: Arc<[String; 3]>,
+    files: PathBuf,
 }
 
 struct Job {
@@ -83,7 +89,8 @@ impl Web {
                 .map_err(|error| Error(format!("{}: {error}, run the Vite build", path.display())))
         };
         let script: Arc<str> = read("server/server.js")?.into();
-        let assets = assets(&read("client/manifest.json")?)?.into();
+        let manifest = read("client/manifest.json")?;
+        let assets = page_assets(&manifest, |file| read(&format!("client/{file}")))?.into();
 
         let (jobs, queue) = mpsc::channel();
         let queue = Arc::new(Mutex::new(queue));
@@ -92,15 +99,20 @@ impl Web {
             let (script, queue) = (script.clone(), queue.clone());
             // an engine cannot move to another thread
             thread::spawn(move || run_engine(&script, &queue, &started));
-            start
-                .recv()
-                .map_err(|_| Error("the JavaScript engine crashed".into()))??;
+            start.recv().map_err(|_| Error("the JavaScript engine crashed".into()))??;
         }
         Ok(Self {
             jobs,
             assets,
             template: Arc::new(split(TEMPLATE)?),
+            files: dist.as_ref().join("client/assets"),
         })
+    }
+
+    /// Serves the built scripts and styles, compressed and cached for good:
+    /// `router.nest_service("/assets", web.assets())`.
+    pub fn assets(&self) -> Assets {
+        Assets(ServeDir::new(&self.files).precompressed_br().precompressed_gzip())
     }
 
     /// Replaces the HTML around each page. It must contain `<!--head-->` and,
@@ -110,17 +122,12 @@ impl Web {
         Ok(self)
     }
 
-    /// Renders the component registered as `name` in the app's `pages`.
+    /// Renders `web/pages/{name}.svelte`.
     ///
     /// If that fails, the error is logged and the page is a plain 500.
     pub async fn page(&self, name: &str, props: &impl Serialize) -> Page {
         match self.render(name, props).await {
-            Ok(html) => Page {
-                status: StatusCode::OK,
-                html,
-                tags: Vec::new(),
-                revalidate: None,
-            },
+            Ok(html) => Page { status: StatusCode::OK, html, tags: Vec::new(), revalidate: None },
             Err(error) => {
                 tracing::error!(page = name, %error, "render failed");
                 Page {
@@ -134,31 +141,54 @@ impl Web {
     }
 
     async fn render(&self, name: &str, props: &impl Serialize) -> Result<String, Error> {
-        #[derive(Serialize)]
-        struct Data<'a, P> {
-            page: &'a str,
-            props: &'a P,
-        }
         let json = |error: serde_json::Error| Error(error.to_string());
         let (reply, result) = oneshot::channel();
-        let job = Job {
-            page: name.to_owned(),
-            props: serde_json::to_string(props).map_err(json)?,
-            reply,
-        };
+        let props = serde_json::to_string(props).map_err(json)?;
+        let job = Job { page: name.to_owned(), props: props.clone(), reply };
         let stopped = || Error("the JavaScript engines stopped".into());
         self.jobs.send(job).map_err(|_| stopped())?;
         let Rendered { head, body } = result.await.map_err(|_| stopped())?.map_err(Error)?;
 
         // `<` in data such as `</script>` would end the script and start another
-        let data = serde_json::to_string(&Data { page: name, props }).map_err(json)?;
-        let data = data.replace('<', "\\u003c");
+        let data = props.replace('<', "\\u003c");
         let [start, middle, end] = &*self.template;
-        let assets = &self.assets;
+        let assets = self.assets.get(name).map_or("", String::as_str);
         Ok(format!(
             "{start}{head}\n{assets}{middle}<div id=\"app\">{body}</div>\n\
              <script type=\"application/json\" id=\"props\">{data}</script>{end}"
         ))
+    }
+}
+
+/// Serves the scripts and styles that Vite built, see [`Web::assets`].
+#[derive(Clone)]
+pub struct Assets(ServeDir);
+
+impl<B: Send + 'static> tower_service::Service<Request<B>> for Assets {
+    type Response = Response;
+    type Error = Infallible;
+    type Future = Pin<Box<dyn Future<Output = Result<Response, Infallible>> + Send>>;
+
+    fn poll_ready(&mut self, _: &mut Context<'_>) -> Poll<Result<(), Infallible>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, request: Request<B>) -> Self::Future {
+        let mut files = self.0.clone();
+        Box::pin(async move {
+            let Ok(response) = files.try_call(request).await else {
+                return Ok(StatusCode::INTERNAL_SERVER_ERROR.into_response());
+            };
+            let mut response = response.map(axum_core::body::Body::new);
+            if response.status().is_success() || response.status() == StatusCode::NOT_MODIFIED {
+                // a changed file gets another name
+                response.headers_mut().insert(
+                    header::CACHE_CONTROL,
+                    HeaderValue::from_static("public, max-age=31536000, immutable"),
+                );
+            }
+            Ok(response)
+        })
     }
 }
 
@@ -210,10 +240,7 @@ impl IntoResponse for Page {
     fn into_response(self) -> Response {
         let mut response = (self.status, self.html).into_response();
         let headers = response.headers_mut();
-        headers.insert(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static("text/html; charset=utf-8"),
-        );
+        headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
         for tag in self.tags {
             // from bytes, because tags may be in any language
             if let Ok(tag) = HeaderValue::from_bytes(tag.as_bytes()) {
@@ -236,31 +263,71 @@ fn split(html: &str) -> Result<[String; 3], Error> {
     parts.ok_or_else(|| Error("the template needs <!--head--> and then <!--body-->".into()))
 }
 
-fn assets(manifest: &str) -> Result<String, Error> {
-    let manifest: Value = serde_json::from_str(manifest)
+/// The tags in `<head>` that each page needs, from what Vite wrote down.
+///
+/// Small styles go into the page itself: a browser shows nothing until it has
+/// them, and fetching them takes another trip to the server.
+fn page_assets(
+    manifest: &str,
+    read: impl Fn(&str) -> Result<String, Error>,
+) -> Result<HashMap<String, String>, Error> {
+    let manifest: HashMap<String, Chunk> = serde_json::from_str(manifest)
         .map_err(|error| Error(format!("client/manifest.json: {error}")))?;
-    let entries = manifest
-        .as_object()
-        .into_iter()
-        .flat_map(|files| files.values());
-    let mut tags = String::new();
-    for entry in entries.filter(|file| file["isEntry"] == true) {
-        for css in entry["css"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-        {
-            tags += &format!("<link rel=\"stylesheet\" href=\"/{css}\">\n");
+    let mut pages = HashMap::new();
+    for (key, start) in manifest.iter().filter(|(_, chunk)| chunk.is_entry) {
+        // the page and everything it imports, each once
+        let mut keys = vec![key];
+        let mut next = 0;
+        while let Some(chunk) = keys.get(next).and_then(|key| manifest.get(*key)) {
+            for import in &chunk.imports {
+                if !keys.contains(&import) {
+                    keys.push(import);
+                }
+            }
+            next += 1;
         }
-        if let Some(script) = entry["file"].as_str() {
-            tags += &format!("<script type=\"module\" src=\"/{script}\"></script>\n");
+        let chunks = || keys.iter().filter_map(|key| manifest.get(*key));
+
+        let mut styles: Vec<&String> = Vec::new();
+        // what a page imports comes first, so that its own styles win
+        for css in chunks().rev().flat_map(|chunk| &chunk.css) {
+            if !styles.contains(&css) {
+                styles.push(css);
+            }
         }
+        let css: String = styles.iter().map(|file| read(file)).collect::<Result<_, _>>()?;
+        let mut tags = String::new();
+        if css.len() > MAX_INLINE_CSS {
+            for file in styles {
+                tags += &format!("<link rel=\"stylesheet\" href=\"/{file}\">\n");
+            }
+        } else if !css.is_empty() {
+            // `</style` in a string or comment would end the element
+            tags += &format!("<style>{}</style>\n", css.trim().replace("</", "<\\/"));
+        }
+        tags += &format!("<script type=\"module\" src=\"/{}\"></script>\n", start.file);
+        for file in chunks().map(|chunk| &chunk.file).filter(|file| **file != start.file) {
+            tags += &format!("<link rel=\"modulepreload\" href=\"/{file}\">\n");
+        }
+        pages.insert(start.name.clone(), tags);
     }
-    if tags.is_empty() {
-        return Err(Error("client/manifest.json has no entry".into()));
+    if pages.is_empty() {
+        return Err(Error("client/manifest.json has no pages".into()));
     }
-    Ok(tags)
+    Ok(pages)
+}
+
+/// Styles up to this size are part of the page. About 5 kB when compressed.
+const MAX_INLINE_CSS: usize = 20_000;
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct Chunk {
+    name: String,
+    file: String,
+    is_entry: bool,
+    imports: Vec<String>,
+    css: Vec<String>,
 }
 
 fn run_engine(
@@ -271,7 +338,7 @@ fn run_engine(
     let mut runtime = JsRuntime::new(RuntimeOptions::default());
     let render = runtime
         .execute_script("server.js", script.to_owned())
-        .and_then(|_| runtime.execute_script("render.js", "svelteBoxRender"));
+        .and_then(|_| runtime.execute_script("render.js", "svelteIsrRender"));
     let render = match render {
         Ok(render) => render,
         Err(error) => {
@@ -285,9 +352,7 @@ fn run_engine(
         let Ok(job) = queue.lock().unwrap().recv() else {
             return;
         };
-        let _ = job
-            .reply
-            .send(call(&mut runtime, &render, &job.page, &job.props));
+        let _ = job.reply.send(call(&mut runtime, &render, &job.page, &job.props));
     }
 }
 
@@ -321,18 +386,38 @@ fn call(
 mod tests {
     use super::*;
 
+    const MANIFEST: &str = r#"{
+        "_svelte.js": {"name": "svelte", "file": "assets/svelte.js"},
+        "_card.js": {"name": "card", "file": "assets/card.js", "imports": ["_svelte.js"],
+            "css": ["assets/card.css"]},
+        "virtual:Home": {"name": "Home", "file": "assets/Home.js", "isEntry": true,
+            "imports": ["_svelte.js"]},
+        "virtual:Shop": {"name": "Shop", "file": "assets/Shop.js", "isEntry": true,
+            "imports": ["_card.js", "_svelte.js"], "css": ["assets/Shop.css"]}
+    }"#;
+
     #[test]
-    fn finds_scripts_and_styles() {
-        let manifest = r#"{
-            "web/client.js": {"file": "assets/a.js", "isEntry": true, "css": ["assets/a.css"]},
-            "web/other.js": {"file": "assets/b.js"}
-        }"#;
+    fn a_page_gets_only_its_own_files() {
+        let read = |file: &str| Ok(format!("/* {file} </style> */"));
+        let pages = page_assets(MANIFEST, read).unwrap();
         assert_eq!(
-            assets(manifest).unwrap(),
-            "<link rel=\"stylesheet\" href=\"/assets/a.css\">\n\
-             <script type=\"module\" src=\"/assets/a.js\"></script>\n"
+            pages["Home"],
+            "<script type=\"module\" src=\"/assets/Home.js\"></script>\n\
+             <link rel=\"modulepreload\" href=\"/assets/svelte.js\">\n"
         );
-        assert!(assets("{}").is_err());
+        let shop = &pages["Shop"];
+        assert!(shop.starts_with(
+            "<style>/* assets/card.css <\\/style> *//* assets/Shop.css <\\/style> */</style>\n"
+        ));
+        assert!(shop.contains("card.js") && !shop.contains("Home.js"), "{shop}");
+        assert!(page_assets("{}", read).is_err());
+    }
+
+    #[test]
+    fn large_styles_stay_files() {
+        let pages = page_assets(MANIFEST, |_| Ok(" ".repeat(15_000))).unwrap();
+        assert!(!pages["Shop"].contains("<style>"));
+        assert!(pages["Shop"].starts_with("<link rel=\"stylesheet\" href=\"/assets/card.css\">"));
     }
 
     #[test]
@@ -343,14 +428,8 @@ mod tests {
             tags: vec!["สินค้า".into()],
             revalidate: None,
         };
-        let response = page
-            .status(StatusCode::NOT_FOUND)
-            .revalidate(5)
-            .into_response();
+        let response = page.status(StatusCode::NOT_FOUND).revalidate(5).into_response();
         assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
-        assert_eq!(
-            response.headers()["x-isr-tags"].as_bytes(),
-            "สินค้า".as_bytes()
-        );
+        assert_eq!(response.headers()["x-isr-tags"].as_bytes(), "สินค้า".as_bytes());
     }
 }

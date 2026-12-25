@@ -1,3 +1,3 @@
-import { box } from 'svelte-box/vite';
+import { svelteIsr } from 'svelte-isr/vite';
 
-export default box();
+export default svelteIsr();

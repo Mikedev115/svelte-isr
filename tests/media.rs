@@ -14,7 +14,7 @@ use futures_util::stream;
 use http::{HeaderMap, StatusCode, header};
 use http_body_util::BodyExt;
 use image::{DynamicImage, ImageFormat, Rgb, RgbImage, Rgba, RgbaImage};
-use svelte_box::{
+use svelte_isr::{
     Asset, Media,
     media::{Config, Error, Image, Video, VideoStatus},
 };
@@ -32,18 +32,14 @@ async fn setup() -> Setup {
 
 async fn setup_with(change: impl FnOnce(Config) -> Config) -> Setup {
     let dir = tempfile::tempdir().unwrap();
-    let media = Media::with_config(change(Config::new(dir.path())))
-        .await
-        .unwrap();
+    let media = Media::with_config(change(Config::new(dir.path()))).await.unwrap();
     Setup { media, dir }
 }
 
 impl Setup {
     async fn save(&self, data: &[u8]) -> Result<Asset, Error> {
-        let chunks: Vec<_> = data
-            .chunks(1000)
-            .map(|chunk| Ok::<_, Error>(Bytes::copy_from_slice(chunk)))
-            .collect();
+        let chunks: Vec<_> =
+            data.chunks(1000).map(|chunk| Ok::<_, Error>(Bytes::copy_from_slice(chunk))).collect();
         self.media.save(stream::iter(chunks)).await
     }
 
@@ -60,9 +56,7 @@ impl Setup {
 
     async fn finished(&self, id: &str) -> Video {
         for _ in 0..600 {
-            let Asset::Video(video) = self.media.get(id).await.unwrap() else {
-                panic!()
-            };
+            let Asset::Video(video) = self.media.get(id).await.unwrap() else { panic!() };
             if !self.dir.path().join("pending").join(id).exists() {
                 return video;
             }
@@ -77,28 +71,19 @@ impl Setup {
         if let Some(range) = range {
             request = request.header(header::RANGE, range);
         }
-        let response = app
-            .oneshot(request.body(Body::empty()).unwrap())
-            .await
-            .unwrap();
+        let response = app.oneshot(request.body(Body::empty()).unwrap()).await.unwrap();
         let (parts, body) = response.into_parts();
-        (
-            parts.status,
-            parts.headers,
-            body.collect().await.unwrap().to_bytes(),
-        )
+        (parts.status, parts.headers, body.collect().await.unwrap().to_bytes())
     }
 }
 
 /// Red and green above blue and white, so every turn and mirror is visible.
 fn quadrants(width: u32, height: u32) -> RgbImage {
-    RgbImage::from_fn(width, height, |x, y| {
-        match (x < width / 2, y < height / 2) {
-            (true, true) => Rgb([255, 0, 0]),
-            (false, true) => Rgb([0, 255, 0]),
-            (true, false) => Rgb([0, 0, 255]),
-            (false, false) => Rgb([255, 255, 255]),
-        }
+    RgbImage::from_fn(width, height, |x, y| match (x < width / 2, y < height / 2) {
+        (true, true) => Rgb([255, 0, 0]),
+        (false, true) => Rgb([0, 255, 0]),
+        (true, false) => Rgb([0, 0, 255]),
+        (false, false) => Rgb([255, 255, 255]),
     })
 }
 
@@ -118,20 +103,16 @@ fn encode(image: impl Into<DynamicImage>, format: ImageFormat) -> Vec<u8> {
 
 /// The colours of the four quadrants: r, g, b or w.
 fn corners(webp: &[u8]) -> String {
-    let image = image::load_from_memory_with_format(webp, ImageFormat::WebP)
-        .unwrap()
-        .to_rgb8();
+    let image = image::load_from_memory_with_format(webp, ImageFormat::WebP).unwrap().to_rgb8();
     let (w, h) = image.dimensions();
     [(1, 1), (3, 1), (1, 3), (3, 3)]
-        .map(
-            |(x, y)| match image.get_pixel(w * x / 4, h * y / 4).0.map(|c| c > 128) {
-                [true, false, false] => 'r',
-                [false, true, false] => 'g',
-                [false, false, true] => 'b',
-                [true, true, true] => 'w',
-                _ => '?',
-            },
-        )
+        .map(|(x, y)| match image.get_pixel(w * x / 4, h * y / 4).0.map(|c| c > 128) {
+            [true, false, false] => 'r',
+            [false, true, false] => 'g',
+            [false, false, true] => 'b',
+            [true, true, true] => 'w',
+            _ => '?',
+        })
         .iter()
         .collect()
 }
@@ -167,20 +148,13 @@ async fn every_image_format_becomes_webp() {
     .map(|(name, format)| (name, encode(quadrants(128, 64), format)))
     .into();
     files.push(("heic", include_bytes!("fixtures/quad.heic").to_vec()));
-    files.push((
-        "10-bit heic",
-        include_bytes!("fixtures/quad10.heic").to_vec(),
-    ));
+    files.push(("10-bit heic", include_bytes!("fixtures/quad10.heic").to_vec()));
     files.push(("avif", include_bytes!("fixtures/quad.avif").to_vec()));
     for (name, data) in files {
         let image = setup.image(&data).await;
         assert_eq!((image.width, image.height), (128, 64), "{name}");
         assert_eq!(image.src, format!("/media/{}/128.webp", image.id));
-        assert_eq!(
-            corners(&setup.file(&image.id, "128.webp")),
-            "rgbw",
-            "{name}"
-        );
+        assert_eq!(corners(&setup.file(&image.id, "128.webp")), "rgbw", "{name}");
     }
 }
 
@@ -216,9 +190,7 @@ async fn sizes_follow_the_original() {
         (640, "320 640"),
         (50, "50"),
     ] {
-        let image = setup
-            .image(&encode(noise(width, 90), ImageFormat::Jpeg))
-            .await;
+        let image = setup.image(&encode(noise(width, 90), ImageFormat::Jpeg)).await;
         let widths: Vec<_> = image
             .srcset
             .split(", ")
@@ -238,18 +210,12 @@ async fn sizes_follow_the_original() {
 #[tokio::test]
 async fn transparency_and_color_profiles_survive() {
     let setup = setup().await;
-    let logo = RgbaImage::from_fn(700, 700, |x, _| {
-        Rgba([200, 30, 30, if x < 350 { 0 } else { 255 }])
-    });
+    let logo =
+        RgbaImage::from_fn(700, 700, |x, _| Rgba([200, 30, 30, if x < 350 { 0 } else { 255 }]));
     let image = setup.image(&encode(logo, ImageFormat::Png)).await;
     assert_eq!(image.placeholder, None);
-    let small = image::load_from_memory(&setup.file(&image.id, "320.webp"))
-        .unwrap()
-        .to_rgba8();
-    assert_eq!(
-        (small.get_pixel(10, 10)[3], small.get_pixel(300, 10)[3]),
-        (0, 255)
-    );
+    let small = image::load_from_memory(&setup.file(&image.id, "320.webp")).unwrap().to_rgba8();
+    assert_eq!((small.get_pixel(10, 10)[3], small.get_pixel(300, 10)[3]), (0, 255));
 
     // a profile that is not sRGB, as the start of a real one
     let mut profile = vec![0; 131];
@@ -281,11 +247,7 @@ async fn transparency_and_color_profiles_survive() {
             let reader = image::ImageReader::with_format(Cursor::new(&file), ImageFormat::WebP);
             let mut decoder = reader.into_decoder().unwrap();
             use image::ImageDecoder;
-            assert_eq!(
-                decoder.icc_profile().unwrap().as_ref(),
-                Some(&profile),
-                "{format:?}"
-            );
+            assert_eq!(decoder.icc_profile().unwrap().as_ref(), Some(&profile), "{format:?}");
             DynamicImage::from_decoder(decoder).unwrap();
         }
     }
@@ -295,14 +257,8 @@ async fn transparency_and_color_profiles_survive() {
 async fn animations_keep_moving() {
     let setup = setup().await;
     let files = tempfile::tempdir().unwrap();
-    let gif = make(
-        &files,
-        "a.gif",
-        "-f lavfi -i testsrc=size=120x80:rate=5:duration=1",
-    );
-    let Asset::Image(from_gif) = setup.media.save_file(&gif).await.unwrap() else {
-        panic!()
-    };
+    let gif = make(&files, "a.gif", "-f lavfi -i testsrc=size=120x80:rate=5:duration=1");
+    let Asset::Image(from_gif) = setup.media.save_file(&gif).await.unwrap() else { panic!() };
     let webp = setup.file(&from_gif.id, "120.webp");
     assert!(webp.windows(4).any(|bytes| bytes == b"ANIM"));
     let from_webp = setup.image(&webp).await;
@@ -326,33 +282,17 @@ async fn dangerous_and_broken_files_are_refused() {
     let mut bomb = encode(RgbImage::new(1, 1), ImageFormat::Bmp);
     bomb[18..22].copy_from_slice(&60_000u32.to_le_bytes());
     bomb[22..26].copy_from_slice(&60_000u32.to_le_bytes());
-    let long = make(
-        &files,
-        "long.mp4",
-        "-f lavfi -i testsrc=size=64x64:rate=5:duration=3",
-    );
+    let long = make(&files, "long.mp4", "-f lavfi -i testsrc=size=64x64:rate=5:duration=3");
     let sound = make(&files, "sound.mp4", "-f lavfi -i sine=duration=1");
 
     for (name, data, expected) in [
         ("empty", vec![], 415),
         ("text", b"hello".to_vec(), 415),
-        (
-            "svg",
-            b"<svg xmlns='http://www.w3.org/2000/svg' onload='alert(1)'/>".to_vec(),
-            415,
-        ),
+        ("svg", b"<svg xmlns='http://www.w3.org/2000/svg' onload='alert(1)'/>".to_vec(), 415),
         ("html", b"<script>alert(1)</script>".to_vec(), 415),
         // these make ffmpeg read other files, unless playlists are off
-        (
-            "hls",
-            format!("#EXTM3U\n#EXTINF:1,\nfile://{secret}\n#EXT-X-ENDLIST").into_bytes(),
-            415,
-        ),
-        (
-            "concat",
-            format!("ffconcat version 1.0\nfile '{secret}'").into_bytes(),
-            415,
-        ),
+        ("hls", format!("#EXTM3U\n#EXTINF:1,\nfile://{secret}\n#EXT-X-ENDLIST").into_bytes(), 415),
+        ("concat", format!("ffconcat version 1.0\nfile '{secret}'").into_bytes(), 415),
         ("half a jpeg", jpeg[..200].to_vec(), 422),
         ("bomb", bomb, 413),
         ("too many bytes", vec![0; 3_000_001], 413),
@@ -363,37 +303,19 @@ async fn dangerous_and_broken_files_are_refused() {
         assert_eq!(error.status(), expected, "{name}: {error}");
     }
     // and nothing is left behind
-    let mut left: Vec<_> = std::fs::read_dir(setup.dir.path())
-        .unwrap()
-        .map(|e| e.unwrap().file_name())
-        .collect();
+    let mut left: Vec<_> =
+        std::fs::read_dir(setup.dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
     left.sort();
     assert_eq!(left, ["pending", "tmp"]);
-    assert_eq!(
-        std::fs::read_dir(setup.dir.path().join("tmp"))
-            .unwrap()
-            .count(),
-        0
-    );
+    assert_eq!(std::fs::read_dir(setup.dir.path().join("tmp")).unwrap().count(), 0);
 }
 
 #[tokio::test]
 async fn an_interrupted_upload_leaves_nothing() {
     let setup = setup().await;
-    let chunks = [
-        Ok(Bytes::from_static(b"\xff\xd8\xff")),
-        Err("connection lost"),
-    ];
-    assert!(matches!(
-        setup.media.save(stream::iter(chunks)).await,
-        Err(Error::Broken(_))
-    ));
-    assert_eq!(
-        std::fs::read_dir(setup.dir.path().join("tmp"))
-            .unwrap()
-            .count(),
-        0
-    );
+    let chunks = [Ok(Bytes::from_static(b"\xff\xd8\xff")), Err("connection lost")];
+    assert!(matches!(setup.media.save(stream::iter(chunks)).await, Err(Error::Broken(_))));
+    assert_eq!(std::fs::read_dir(setup.dir.path().join("tmp")).unwrap().count(), 0);
 }
 
 #[tokio::test]
@@ -410,18 +332,13 @@ async fn the_same_file_is_stored_once() {
 #[tokio::test]
 async fn only_converted_files_are_served() {
     let setup = setup().await;
-    let image = setup
-        .image(&encode(noise(400, 300), ImageFormat::Jpeg))
-        .await;
+    let image = setup.image(&encode(noise(400, 300), ImageFormat::Jpeg)).await;
     let (status, headers, body) = setup.fetch(&image.src, None).await;
     assert_eq!(
         (status, &headers[header::CONTENT_TYPE]),
         (StatusCode::OK, &"image/webp".parse().unwrap())
     );
-    assert_eq!(
-        headers[header::CACHE_CONTROL],
-        "public, max-age=31536000, immutable"
-    );
+    assert_eq!(headers[header::CACHE_CONTROL], "public, max-age=31536000, immutable");
     assert_eq!(body, setup.file(&image.id, "400.webp"));
     for path in [
         format!("{}/original", image.id),
@@ -461,13 +378,8 @@ async fn a_sideways_phone_video_plays_everywhere() {
         &phone,
     );
 
-    let Asset::Video(video) = setup.media.save_file(&phone).await.unwrap() else {
-        panic!()
-    };
-    assert_eq!(
-        (video.width, video.height, video.status),
-        (1080, 1920, VideoStatus::Processing)
-    );
+    let Asset::Video(video) = setup.media.save_file(&phone).await.unwrap() else { panic!() };
+    assert_eq!((video.width, video.height, video.status), (1080, 1920, VideoStatus::Processing));
     assert!(video.sources.is_empty());
     let poster = image::load_from_memory(&setup.file(&video.id, "poster.webp")).unwrap();
     assert_eq!((poster.width(), poster.height()), (1080, 1920));
@@ -475,26 +387,13 @@ async fn a_sideways_phone_video_plays_everywhere() {
     let video = setup.finished(&video.id).await;
     assert_eq!(video.status, VideoStatus::Ready);
     assert!((video.duration.unwrap() - 1.0).abs() < 0.1);
-    let types: Vec<_> = video
-        .sources
-        .iter()
-        .map(|source| source.r#type.as_str())
-        .collect();
+    let types: Vec<_> = video.sources.iter().map(|source| source.r#type.as_str()).collect();
     assert_eq!(types[0], r#"video/mp4; codecs="av01.0.08M.08, mp4a.40.2""#);
-    assert!(
-        types[1].starts_with(r#"video/mp4; codecs="avc1.6400"#),
-        "{types:?}"
-    );
-    assert_eq!(
-        *changes.lock().unwrap(),
-        vec![format!("media-{}", video.id); 2]
-    );
+    assert!(types[1].starts_with(r#"video/mp4; codecs="avc1.6400"#), "{types:?}");
+    assert_eq!(*changes.lock().unwrap(), vec![format!("media-{}", video.id); 2]);
     for name in ["h264.mp4", "av1.mp4"] {
         let file = setup.file(&video.id, name);
-        assert!(
-            !file.windows(8).any(|bytes| bytes == b"+13.7563"),
-            "{name} tells the location"
-        );
+        assert!(!file.windows(8).any(|bytes| bytes == b"+13.7563"), "{name} tells the location");
         let find = |atom: &[u8]| file.windows(4).position(|bytes| bytes == atom).unwrap();
         assert!(find(b"moov") < find(b"mdat"), "{name} cannot start early");
     }
@@ -518,26 +417,14 @@ async fn hdr_and_browser_recordings() {
         "-f lavfi -i testsrc2=size=320x180:rate=10:duration=1 -c:v libx265 -x265-params log-level=error -pix_fmt yuv420p10le \
          -color_primaries bt2020 -color_trc arib-std-b67 -colorspace bt2020nc",
     );
-    let Asset::Video(video) = setup.media.save_file(&hdr).await.unwrap() else {
-        panic!()
-    };
+    let Asset::Video(video) = setup.media.save_file(&hdr).await.unwrap() else { panic!() };
     assert_eq!(setup.finished(&video.id).await.status, VideoStatus::Ready);
     let probe = Command::new("ffprobe")
-        .args([
-            "-v",
-            "error",
-            "-show_entries",
-            "stream=pix_fmt,color_transfer",
-            "-of",
-            "csv=p=0",
-        ])
+        .args(["-v", "error", "-show_entries", "stream=pix_fmt,color_transfer", "-of", "csv=p=0"])
         .arg(setup.dir.path().join(&video.id).join("h264.mp4"))
         .output()
         .unwrap();
-    assert_eq!(
-        String::from_utf8_lossy(&probe.stdout).trim(),
-        "yuv420p,bt709"
-    );
+    assert_eq!(String::from_utf8_lossy(&probe.stdout).trim(), "yuv420p,bt709");
 
     // `MediaRecorder` does not know the length, and sizes can be odd
     let webm = make(
@@ -545,42 +432,23 @@ async fn hdr_and_browser_recordings() {
         "live.webm",
         "-f lavfi -i testsrc=size=321x181:rate=10:duration=1 -c:v libvpx-vp9 -pix_fmt yuv444p -live 1 -f webm",
     );
-    let Asset::Video(video) = setup.media.save_file(&webm).await.unwrap() else {
-        panic!()
-    };
-    assert_eq!(
-        (video.width % 2, video.height % 2, video.duration),
-        (0, 0, None)
-    );
+    let Asset::Video(video) = setup.media.save_file(&webm).await.unwrap() else { panic!() };
+    assert_eq!((video.width % 2, video.height % 2, video.duration), (0, 0, None));
     let video = setup.finished(&video.id).await;
-    assert_eq!(
-        (video.status, video.duration),
-        (VideoStatus::Ready, Some(1.0))
-    );
+    assert_eq!((video.status, video.duration), (VideoStatus::Ready, Some(1.0)));
 }
 
 #[tokio::test]
 async fn a_restart_continues_converting() {
     let dir = tempfile::tempdir().unwrap();
     let files = tempfile::tempdir().unwrap();
-    let clip = make(
-        &files,
-        "a.avi",
-        "-f lavfi -i testsrc2=size=320x180:rate=10:duration=1",
-    );
+    let clip = make(&files, "a.avi", "-f lavfi -i testsrc2=size=320x180:rate=10:duration=1");
     let id = {
         // this runtime, and the conversion in it, ends with the block
         let dir = dir.path().to_owned();
         let before = std::thread::spawn(move || {
             tokio::runtime::Runtime::new().unwrap().block_on(async {
-                Media::open(dir)
-                    .await
-                    .unwrap()
-                    .save_file(clip)
-                    .await
-                    .unwrap()
-                    .id()
-                    .to_owned()
+                Media::open(dir).await.unwrap().save_file(clip).await.unwrap().id().to_owned()
             })
         });
         before.join().unwrap()

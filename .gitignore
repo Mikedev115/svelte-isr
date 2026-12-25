@@ -2,3 +2,11 @@ target/
 node_modules/
 dist/
 /demo/media/
+node_modules/
+/bench/shop/photos/
+/bench/shop/next/public/photos/
+/bench/shop/kit/src/lib/photos/
+/bench/shop/ours/media/
+.next/
+.svelte-kit/
+/bench/shop/kit/build/

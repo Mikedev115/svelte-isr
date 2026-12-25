@@ -1,8 +1,8 @@
 //! Any image becomes WebP in several sizes, any video becomes MP4.
 //!
 //! ```no_run
-//! # async fn example() -> Result<(), svelte_box::media::Error> {
-//! use svelte_box::Media;
+//! # async fn example() -> Result<(), svelte_isr::media::Error> {
+//! use svelte_isr::Media;
 //!
 //! let media = Media::open("media").await?;
 //! let asset = media.save_file("photo.heic").await?; // store `asset.id()` in your database
@@ -53,7 +53,7 @@ pub struct Config {
     /// Larger images are refused before they are decoded: a small file can
     /// unpack to gigabytes. Default 64 megapixels.
     pub max_pixels: u64,
-    /// WebP quality, 0 to 100. Default 80.
+    /// WebP quality, 0 to 100. Default 75.
     pub image_quality: f32,
     /// Widths to make from each image, as far as the original reaches.
     pub image_widths: Vec<u32>,
@@ -71,7 +71,7 @@ impl Config {
             url: "/media".into(),
             max_bytes: 512 * 1024 * 1024,
             max_pixels: 64_000_000,
-            image_quality: 80.0,
+            image_quality: 75.0,
             image_widths: vec![320, 640, 960, 1280, 1920, 2560],
             max_video_seconds: 600.0,
             av1: true,
@@ -229,10 +229,7 @@ impl Media {
         config.url.truncate(config.url.trim_end_matches('/').len());
 
         let cores = std::thread::available_parallelism().map_or(1, usize::from);
-        let store = Arc::new(Store {
-            config,
-            decoding: Semaphore::new((cores / 2).max(1)),
-        });
+        let store = Arc::new(Store { config, decoding: Semaphore::new((cores / 2).max(1)) });
         // half-finished uploads of an earlier run
         let _ = fs::remove_dir_all(store.tmp()).await;
         fs::create_dir_all(store.tmp()).await?;
@@ -270,11 +267,7 @@ impl Media {
         }
 
         let mut head = Vec::new();
-        fs::File::open(&original)
-            .await?
-            .take(64)
-            .read_to_end(&mut head)
-            .await?;
+        fs::File::open(&original).await?.take(64).read_to_end(&mut head).await?;
         let meta = match image::sniff(&head) {
             Some(kind) => Meta::Image(self.store.import_image(kind, staging.path()).await?),
             None => Meta::Video(self.store.import_video(staging.path()).await?),
@@ -399,10 +392,7 @@ impl Store {
         if size == 0 {
             return Err(Error::Unsupported);
         }
-        Ok(hash.finalize()[..16]
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect())
+        Ok(hash.finalize()[..16].iter().map(|byte| format!("{byte:02x}")).collect())
     }
 }
 
@@ -420,8 +410,5 @@ fn tag(id: &str) -> String {
 
 /// Ids come from outside, and this also keeps `../` out of paths.
 fn is_id(id: &str) -> bool {
-    id.len() == 32
-        && id
-            .bytes()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    id.len() == 32 && id.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }

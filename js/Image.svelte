@@ -11,7 +11,7 @@
 <!-- "auto" uses the real width in the layout. It only works for lazy images. -->
 <img
 	{...rest}
-	class={['svelte-box-image', rest.class]}
+	class={['svelte-isr-image', rest.class]}
 	loading={priority ? 'eager' : 'lazy'}
 	fetchpriority={priority ? 'high' : undefined}
 	decoding="async"
@@ -26,7 +26,7 @@
 
 <style>
 	/* :where() has no weight, so any style of the page wins */
-	:global(:where(.svelte-box-image)) {
+	:global(:where(.svelte-isr-image)) {
 		max-width: 100%;
 		height: auto;
 		background-size: cover;

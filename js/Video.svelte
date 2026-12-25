@@ -14,7 +14,7 @@
 		playsinline
 		preload="none"
 		{...rest}
-		class={['svelte-box-video', rest.class]}
+		class={['svelte-isr-video', rest.class]}
 		poster={video.poster}
 		width={video.width}
 		height={video.height}
@@ -26,7 +26,7 @@
 	</video>
 {:else}
 	<img
-		class={['svelte-box-video', rest.class]}
+		class={['svelte-isr-video', rest.class]}
 		src={video.poster}
 		width={video.width}
 		height={video.height}
@@ -36,7 +36,7 @@
 {/if}
 
 <style>
-	:global(:where(.svelte-box-video)) {
+	:global(:where(.svelte-isr-video)) {
 		max-width: 100%;
 		height: auto;
 	}

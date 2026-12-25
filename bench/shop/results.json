@@ -1,0 +1,50 @@
+{
+	"svelte-isr": {
+		"lcpMs": 1116,
+		"totalKB": 327.2,
+		"scriptKB": 17.2,
+		"imageKB": 306.3,
+		"interactiveMs": 806,
+		"requestsPerSecondOneCore": 32201,
+		"requestsPerSecond": 86215,
+		"p99ms": 1.54,
+		"queries": 3,
+		"errors": 0,
+		"memoryMB": 48,
+		"crowdQueries": 1,
+		"crowdSawNewPrice": 100,
+		"okInOutage": 1
+	},
+	"Next.js": {
+		"lcpMs": 1524,
+		"totalKB": 453.1,
+		"scriptKB": 145.4,
+		"imageKB": 303.4,
+		"interactiveMs": 2203,
+		"requestsPerSecondOneCore": 1049,
+		"requestsPerSecond": 1592,
+		"p99ms": 356.22,
+		"queries": 3,
+		"errors": 0,
+		"memoryMB": 167,
+		"crowdQueries": 1,
+		"crowdSawNewPrice": 100,
+		"okInOutage": 1
+	},
+	"SvelteKit": {
+		"lcpMs": 1172,
+		"totalKB": 265.7,
+		"scriptKB": 38.3,
+		"imageKB": 211.5,
+		"interactiveMs": 632,
+		"requestsPerSecondOneCore": 437,
+		"requestsPerSecond": 471,
+		"p99ms": 154.9,
+		"queries": 6098,
+		"errors": 0,
+		"memoryMB": 173,
+		"crowdQueries": 100,
+		"crowdSawNewPrice": 100,
+		"okInOutage": 0
+	}
+}

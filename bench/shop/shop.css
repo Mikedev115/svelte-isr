@@ -1,0 +1,8 @@
+body { margin: 0; font-family: system-ui, sans-serif; }
+header { display: flex; justify-content: space-between; padding: 16px; }
+h1 { font-size: 24px; margin: 0; }
+main { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; padding: 16px; }
+article img { width: 100%; height: auto; display: block; border-radius: 8px; }
+h2 { font-size: 16px; margin: 8px 0 0; }
+button { font: inherit; padding: 8px 12px; }
+@media (min-width: 900px) { main { grid-template-columns: repeat(4, 1fr); } }

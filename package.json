@@ -1,0 +1,20 @@
+{
+	"name": "svelte-isr",
+	"version": "0.1.0",
+	"description": "Svelte components and build setup for the svelte-isr Rust library",
+	"repository": "github:Mikedev115/svelte-isr",
+	"type": "module",
+	"files": ["js"],
+	"svelte": "./js/index.js",
+	"exports": {
+		".": { "svelte": "./js/index.js", "default": "./js/index.js" },
+		"./client": "./js/client.js",
+		"./server": "./js/server.js",
+		"./vite": "./js/vite.js"
+	},
+	"peerDependencies": {
+		"@sveltejs/vite-plugin-svelte": "^7.4.0",
+		"svelte": "^5.0.0",
+		"vite": "^8.0.0"
+	}
+}

@@ -15,7 +15,10 @@ use tokio::{
     time::Instant,
 };
 
-use super::tags::{Kind, Tags};
+use super::{
+    compress::Compressed,
+    tags::{Kind, Tags},
+};
 
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
@@ -41,6 +44,9 @@ pub struct Config {
     /// How many background refreshes run at once, so that invalidating a popular
     /// tag does not flood the database. Default 8.
     pub max_background_renders: usize,
+    /// Compress each page once, when it is rendered, instead of for every
+    /// visitor. Default true.
+    pub compress: bool,
 }
 
 impl Default for Config {
@@ -52,6 +58,7 @@ impl Default for Config {
             render_timeout: Duration::from_secs(30),
             max_bytes: 64 * 1024 * 1024,
             max_background_renders: 8,
+            compress: true,
         }
     }
 }
@@ -158,11 +165,13 @@ pub struct Served {
     pub page: Arc<Page>,
     pub etag: HeaderValue,
     pub status: Status,
+    pub(super) compressed: Arc<Compressed>,
 }
 
 #[derive(Clone)]
 struct Entry {
     page: Arc<Page>,
+    compressed: Arc<Compressed>,
     etag: HeaderValue,
     /// `Tags::now()` when the render started, before it read any data.
     started: u64,
@@ -177,6 +186,7 @@ impl Entry {
             page: self.page.clone(),
             etag: self.etag.clone(),
             status,
+            compressed: self.compressed.clone(),
         }
     }
 }
@@ -224,14 +234,15 @@ impl Isr {
         let pages = moka::sync::Cache::builder()
             .max_capacity(config.max_bytes)
             .weigher(|key: &String, entry: &Entry| {
-                let headers: usize = entry
-                    .page
-                    .headers
-                    .iter()
-                    .map(|(k, v)| k.as_str().len() + v.len() + 64)
-                    .sum();
+                let headers: usize =
+                    entry.page.headers.iter().map(|(k, v)| k.as_str().len() + v.len() + 64).sum();
                 let tags: usize = entry.page.tags.iter().map(|t| t.len() + 24).sum();
-                let size = key.len() + entry.page.body.len() + headers + tags + 512;
+                let size = key.len()
+                    + entry.page.body.len()
+                    + entry.compressed.len()
+                    + headers
+                    + tags
+                    + 512;
                 size.try_into().unwrap_or(u32::MAX)
             })
             .build();
@@ -328,10 +339,7 @@ impl Isr {
         }
 
         let (tx, outcome) = watch::channel(None);
-        let flight = Flight {
-            outcome,
-            urgent: Arc::new(Notify::new()),
-        };
+        let flight = Flight { outcome, urgent: Arc::new(Notify::new()) };
         flights.insert(key.to_owned(), flight.clone());
         drop(flights);
 
@@ -362,8 +370,7 @@ fn path_tag(key: &str) -> String {
 impl Inner {
     fn marks(&self, key: &str, page: &Page) -> super::tags::Marks {
         let path = path_tag(key);
-        self.tags
-            .latest(page.tags.iter().map(String::as_str).chain([path.as_str()]))
+        self.tags.latest(page.tags.iter().map(String::as_str).chain([path.as_str()]))
     }
 
     fn freshness(&self, key: &str, entry: &Entry) -> Freshness {
@@ -404,6 +411,11 @@ impl Inner {
 
             let entry = result.map(|page| Entry {
                 etag: etag(&page),
+                compressed: Arc::new(if self.config.compress {
+                    Compressed::new(&page)
+                } else {
+                    Compressed::default()
+                }),
                 page: Arc::new(page),
                 started,
                 created: Instant::now(),

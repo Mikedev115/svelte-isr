@@ -9,10 +9,11 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Redirect, Response},
     routing::{get, post},
+    serve::ListenerExt,
 };
 use serde_json::{Value, json};
-use svelte_box::{Isr, IsrLayer, Media, Web, media};
-use tower_http::services::ServeDir;
+use svelte_isr::{Isr, IsrLayer, Media, Web, media};
+use tokio::net::TcpListener;
 
 #[derive(Clone)]
 struct App {
@@ -54,16 +55,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route_layer(IsrLayer::new(app.isr.clone()))
         // a real site needs a login for these two
         .route("/admin/price/{id}/{price}", post(set_price))
-        .route(
-            "/upload",
-            post(upload).layer(DefaultBodyLimit::max(512 * 1024 * 1024)),
-        )
+        .route("/upload", post(upload).layer(DefaultBodyLimit::max(512 * 1024 * 1024)))
         .nest_service("/media", app.media.service())
-        .nest_service("/assets", ServeDir::new("dist/client/assets"))
+        .nest_service("/assets", app.web.assets())
         .with_state(app);
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:3000").await?;
+    let listener = TcpListener::bind("127.0.0.1:3000").await?;
     println!("http://{}", listener.local_addr()?);
+    // send small files at once instead of waiting up to 40 ms for more data
+    let listener = listener.tap_io(|connection| {
+        let _ = connection.set_nodelay(true);
+    });
     Ok(axum::serve(listener, router).await?)
 }
 
@@ -72,45 +74,24 @@ async fn home(State(app): State<App>) -> impl IntoResponse {
     let (products, ids) = {
         let data = app.data.read().unwrap();
         let product = |(id, name, price): &_| json!({ "id": id, "name": name, "price": price });
-        (
-            data.products.iter().map(product).collect::<Vec<Value>>(),
-            data.gallery.clone(),
-        )
+        (data.products.iter().map(product).collect::<Vec<Value>>(), data.gallery.clone())
     };
     let mut gallery = Vec::new();
     for id in ids.iter().rev() {
         gallery.extend(app.media.get(id).await.ok());
     }
-    let page = app
-        .web
-        .page("Home", &json!({ "products": products, "gallery": gallery }))
-        .await;
-    gallery
-        .iter()
-        .fold(page.tag("products").tag("gallery"), |page, asset| {
-            page.tag(asset.tag())
-        })
+    let page = app.web.page("Home", &json!({ "products": products, "gallery": gallery })).await;
+    gallery.iter().fold(page.tag("products").tag("gallery"), |page, asset| page.tag(asset.tag()))
 }
 
 async fn product(State(app): State<App>, Path(id): Path<u32>) -> Response {
     slow_database().await;
-    let found = app
-        .data
-        .read()
-        .unwrap()
-        .products
-        .iter()
-        .find(|product| product.0 == id)
-        .copied();
+    let found = app.data.read().unwrap().products.iter().find(|product| product.0 == id).copied();
     let Some((id, name, price)) = found else {
         return StatusCode::NOT_FOUND.into_response();
     };
     let props = json!({ "product": { "id": id, "name": name, "price": price } });
-    app.web
-        .page("Product", &props)
-        .await
-        .tag(format!("product-{id}"))
-        .into_response()
+    app.web.page("Product", &props).await.tag(format!("product-{id}")).into_response()
 }
 
 async fn set_price(State(app): State<App>, Path((id, price)): Path<(u32, u32)>) -> StatusCode {
@@ -125,11 +106,7 @@ async fn set_price(State(app): State<App>, Path((id, price)): Path<(u32, u32)>) 
 }
 
 async fn upload(State(app): State<App>, mut form: Multipart) -> Result<Redirect, Response> {
-    while let Some(file) = form
-        .next_field()
-        .await
-        .map_err(IntoResponse::into_response)?
-    {
+    while let Some(file) = form.next_field().await.map_err(IntoResponse::into_response)? {
         let asset = app.media.save(file).await.map_err(|error| {
             // storage errors are for the log, not for visitors
             let status = error.status();

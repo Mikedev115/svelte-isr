@@ -43,10 +43,7 @@ struct Inner {
 
 impl Tags {
     pub fn new(max: usize) -> Self {
-        Self {
-            inner: RwLock::default(),
-            max,
-        }
+        Self { inner: RwLock::default(), max }
     }
 
     pub fn now(&self) -> u64 {

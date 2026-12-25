@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use svelte_box::isr::{BoxError, Config, Isr, Page, RenderError, Revalidate, Served, Status};
+use svelte_isr::isr::{BoxError, Config, Isr, Page, RenderError, Revalidate, Served, Status};
 use tokio::time::{Instant, sleep};
 
 const RENDER: Duration = Duration::from_millis(200);
@@ -75,11 +75,7 @@ async fn get(isr: &Isr, origin: &Origin) -> (Result<Served, RenderError>, Durati
 async fn ok(isr: &Isr, origin: &Origin) -> (String, Status, Duration) {
     let (served, waited) = get(isr, origin).await;
     let served = served.unwrap();
-    (
-        String::from_utf8(served.page.body.to_vec()).unwrap(),
-        served.status,
-        waited,
-    )
+    (String::from_utf8(served.page.body.to_vec()).unwrap(), served.status, waited)
 }
 
 fn setup() -> (Isr, Origin) {
@@ -108,16 +104,10 @@ async fn nobody_waits_when_a_page_expires() {
     origin.0.data.store(1, SeqCst);
     sleep(EXPIRY).await;
     for _ in 0..10 {
-        assert_eq!(
-            ok(&isr, &origin).await,
-            ("data=0".into(), Status::Stale, Duration::ZERO)
-        );
+        assert_eq!(ok(&isr, &origin).await, ("data=0".into(), Status::Stale, Duration::ZERO));
     }
     sleep(RENDER * 2).await;
-    assert_eq!(
-        ok(&isr, &origin).await,
-        ("data=1".into(), Status::Hit, Duration::ZERO)
-    );
+    assert_eq!(ok(&isr, &origin).await, ("data=1".into(), Status::Hit, Duration::ZERO));
     assert_eq!(origin.renders(), 2);
 }
 
@@ -150,10 +140,7 @@ async fn revalidating_during_a_render_refreshes_again() {
     first.await.unwrap();
     assert_eq!(ok(&isr, &origin).await.1, Status::Stale);
     sleep(RENDER * 2).await;
-    assert_eq!(
-        ok(&isr, &origin).await,
-        ("data=1".into(), Status::Hit, Duration::ZERO)
-    );
+    assert_eq!(ok(&isr, &origin).await, ("data=1".into(), Status::Hit, Duration::ZERO));
 }
 
 #[tokio::test(start_paused = true)]
@@ -180,10 +167,7 @@ async fn the_old_page_survives_an_outage() {
     for fault in [&origin.0.down, &origin.0.panics, &origin.0.hangs] {
         fault.store(true, SeqCst);
         sleep(EXPIRY).await;
-        assert_eq!(
-            ok(&isr, &origin).await,
-            ("data=0".into(), Status::Stale, Duration::ZERO)
-        );
+        assert_eq!(ok(&isr, &origin).await, ("data=0".into(), Status::Stale, Duration::ZERO));
         sleep(Duration::from_secs(31)).await;
         assert_eq!(ok(&isr, &origin).await.0, "data=0");
         fault.store(false, SeqCst);
@@ -192,10 +176,7 @@ async fn the_old_page_survives_an_outage() {
     // and even past max_stale, where visitors normally wait
     origin.0.down.store(true, SeqCst);
     sleep(Duration::from_secs(3 * 24 * 60 * 60)).await;
-    assert_eq!(
-        ok(&isr, &origin).await,
-        ("data=0".into(), Status::Stale, RENDER)
-    );
+    assert_eq!(ok(&isr, &origin).await, ("data=0".into(), Status::Stale, RENDER));
 }
 
 #[tokio::test(start_paused = true)]
@@ -216,16 +197,10 @@ async fn an_outage_is_not_hammered() {
 async fn an_error_without_an_old_page_is_reported_and_not_cached() {
     let (isr, origin) = setup();
     origin.0.down.store(true, SeqCst);
-    assert!(matches!(
-        get(&isr, &origin).await.0,
-        Err(RenderError::Failed(_))
-    ));
+    assert!(matches!(get(&isr, &origin).await.0, Err(RenderError::Failed(_))));
     origin.0.down.store(false, SeqCst);
     origin.0.panics.store(true, SeqCst);
-    assert!(matches!(
-        get(&isr, &origin).await.0,
-        Err(RenderError::Panicked)
-    ));
+    assert!(matches!(get(&isr, &origin).await.0, Err(RenderError::Panicked)));
     origin.0.panics.store(false, SeqCst);
     assert_eq!(ok(&isr, &origin).await.0, "data=0");
 }
@@ -259,10 +234,7 @@ async fn a_page_nobody_visited_for_days_is_not_served_old() {
     ok(&isr, &origin).await;
     origin.0.data.store(1, SeqCst);
     sleep(Duration::from_secs(3 * 24 * 60 * 60)).await;
-    assert_eq!(
-        ok(&isr, &origin).await,
-        ("data=1".into(), Status::Miss, RENDER)
-    );
+    assert_eq!(ok(&isr, &origin).await, ("data=1".into(), Status::Miss, RENDER));
 }
 
 #[tokio::test(start_paused = true)]
@@ -287,10 +259,7 @@ async fn one_tag_on_many_pages_does_not_flood_the_origin() {
     origin.0.peak.store(0, SeqCst);
     isr.revalidate_tag("products");
     for key in &keys {
-        assert_eq!(
-            isr.get(key, origin.render()).await.unwrap().status,
-            Status::Stale
-        );
+        assert_eq!(isr.get(key, origin.render()).await.unwrap().status, Status::Stale);
     }
     // a visitor who has to wait overtakes the queue
     isr.expire_path("/p/499");
@@ -309,11 +278,7 @@ async fn revalidate_modes() {
     let renders = Arc::new(AtomicU32::new(0));
     for (mode, wait, expected) in [
         (Revalidate::OnDemand, 1_000_000, Status::Hit),
-        (
-            Revalidate::After(Duration::from_secs(10)),
-            11,
-            Status::Stale,
-        ),
+        (Revalidate::After(Duration::from_secs(10)), 11, Status::Stale),
         (Revalidate::After(Duration::from_secs(10)), 9, Status::Hit),
         (Revalidate::NoStore, 0, Status::Miss),
     ] {
@@ -327,27 +292,18 @@ async fn revalidate_modes() {
         };
         isr.get(&key, render()).await.unwrap();
         sleep(Duration::from_secs(wait)).await;
-        assert_eq!(
-            isr.get(&key, render()).await.unwrap().status,
-            expected,
-            "{key}"
-        );
+        assert_eq!(isr.get(&key, render()).await.unwrap().status, expected, "{key}");
     }
 }
 
 #[tokio::test]
 async fn memory_stays_within_the_limit() {
-    let isr = Isr::new(Config {
-        max_bytes: 1024 * 1024,
-        ..Config::default()
-    });
+    let isr = Isr::new(Config { max_bytes: 1024 * 1024, ..Config::default() });
     let hits = async |range: std::ops::Range<u32>| {
         let mut hits = 0;
         for i in range {
             let key = format!("/{i}");
-            let served = isr
-                .get(&key, || async { Ok(Page::html(vec![b'x'; 10_000])) })
-                .await;
+            let served = isr.get(&key, || async { Ok(Page::html(vec![b'x'; 10_000])) }).await;
             hits += u32::from(served.unwrap().status == Status::Hit);
         }
         hits

@@ -1,0 +1,18 @@
+{
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"build": "node build.js",
+		"preview": "vite preview"
+	},
+	"devDependencies": {
+		"@fontsource-variable/anuphan": "5.3.1",
+		"@fontsource/ibm-plex-mono": "5.3.2",
+		"@sveltejs/vite-plugin-svelte": "^7.4.0",
+		"marked": "18.4.4",
+		"shiki": "4.8.2",
+		"svelte": "^5.63.0",
+		"svelte-isr": "file:..",
+		"vite": "^8.4.6"
+	}
+}

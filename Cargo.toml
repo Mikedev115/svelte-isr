@@ -1,5 +1,5 @@
 [package]
-name = "svelte-box"
+name = "svelte-isr"
 version = "0.1.0"
 edition = "2024"
 description = "What Svelte needs around it, in one Rust library: page rendering, ISR, images and video. No SvelteKit, no Node at runtime."
@@ -7,14 +7,14 @@ description = "What Svelte needs around it, in one Rust library: page rendering,
 [features]
 default = ["isr", "media", "web", "quickjs"]
 # pages kept and refreshed in the background
-isr = ["dep:http-body", "dep:moka", "dep:tower-layer", "dep:xxhash-rust"]
+isr = ["dep:brotli", "dep:flate2", "dep:http-body", "dep:moka", "dep:tower-layer", "dep:xxhash-rust"]
 # any image to WebP, any video to MP4 (needs ffmpeg installed)
 media = [
-    "dep:base64", "dep:fast_image_resize", "dep:http-body", "dep:image", "dep:serde", "dep:serde_json",
+    "dep:base64", "dep:fast_image_resize", "dep:http-body", "dep:image", "dep:libc", "dep:serde", "dep:serde_json",
     "dep:sha2", "dep:tempfile", "dep:tower-http", "dep:tracing", "dep:webp", "dep:heic-decoder",
 ]
 # renders Svelte components inside this process
-web = ["dep:axum-core", "dep:deno_core", "dep:serde", "dep:serde_json", "dep:tracing"]
+web = ["dep:axum-core", "dep:deno_core", "dep:http-body", "dep:serde", "dep:serde_json", "dep:tower-http", "dep:tracing"]
 # the JavaScript engine for `web`: choose one
 quickjs = ["deno_core?/quickjs"]
 v8 = ["deno_core?/v8", "deno_core?/v8_use_custom_libcxx"]
@@ -22,15 +22,18 @@ v8 = ["deno_core?/v8", "deno_core?/v8_use_custom_libcxx"]
 [dependencies]
 axum-core = { version = "0.5", optional = true }
 base64 = { version = "0.22", optional = true }
+brotli = { version = "8", optional = true }
 bytes = "1"
 deno_core = { version = "0.415", default-features = false, features = ["reactor-tokio"], optional = true }
 fast_image_resize = { version = "6", features = ["image"], optional = true }
+flate2 = { version = "1", optional = true }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 heic-decoder = { version = "0.1.1", optional = true }
 http = "1"
 http-body = { version = "1", optional = true }
 http-body-util = "0.1"
 image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"], optional = true }
+libc = { version = "0.2", optional = true }
 moka = { version = "0.12", features = ["sync"], optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }
@@ -46,8 +49,11 @@ xxhash-rust = { version = "0.8", features = ["xxh3"], optional = true }
 
 [dev-dependencies]
 axum = "0.8"
+brotli = "8"
+flate2 = "1"
 futures-util = "0.3"
 image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"] }
+serde_json = "1"
 tempfile = "3"
 tokio = { version = "1", features = ["full", "test-util"] }
 tower = { version = "0.5", features = ["limit", "util"] }
@@ -60,3 +66,19 @@ image.opt-level = 3
 png.opt-level = 3
 sha2.opt-level = 3
 zune-jpeg.opt-level = 3
+
+[[example]]
+name = "convert"
+required-features = ["media"]
+
+[[test]]
+name = "isr_cache"
+required-features = ["isr"]
+
+[[test]]
+name = "isr_layer"
+required-features = ["isr"]
+
+[[test]]
+name = "media"
+required-features = ["media"]

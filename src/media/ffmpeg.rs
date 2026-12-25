@@ -91,7 +91,5 @@ pub(super) async fn run(program: &str, args: Args, limit: Duration) -> Result<Ve
     }
     let message = String::from_utf8_lossy(&output.stderr);
     let last = message.lines().rfind(|line| !line.trim().is_empty());
-    Err(Error::Broken(
-        last.unwrap_or("ffmpeg failed").trim().to_owned(),
-    ))
+    Err(Error::Broken(last.unwrap_or("ffmpeg failed").trim().to_owned()))
 }

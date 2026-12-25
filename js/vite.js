@@ -45,7 +45,10 @@ export function svelteIsr({
 	return ({ mode, command, isPreview }) => {
 		if (command === 'serve' && !isPreview) {
 			const plugins = [svelte(options), dev({ ...settings, template, pages })];
-			return mergeConfig({ plugins, appType: 'custom', server: { port: 3000 } }, vite);
+			// The address of `svelte-isr start`. Vite's own `localhost` is only ::1 on
+			// some computers, where a backend could not send photos to 127.0.0.1.
+			const server = { host: '127.0.0.1', port: 3000 };
+			return mergeConfig({ plugins, appType: 'custom', server }, vite);
 		}
 		const config = mode === 'server' ? server(pages, options, settings, template) : client(pages, options);
 		return mergeConfig(config, vite);

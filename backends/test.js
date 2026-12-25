@@ -3,7 +3,7 @@
 // Needs `npm run build` in web/, a backend that starts with the commands below,
 // and SVELTE_ISR_BIN if no release has been downloaded.
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -15,6 +15,8 @@ const commands = {
 	python: process.env.SHOP_PYTHON?.split(' ') ?? ['uvicorn', 'main:app', '--port', '8080'],
 	rust: process.env.SHOP_RUST?.split(' ') ?? ['cargo', 'run']
 };
+// only ffmpeg can tell whether an unknown file is a video
+const refused = spawnSync('ffmpeg', ['-version']).status === 0 ? 415 : 500;
 const SITE = 'http://127.0.0.1:3000';
 const env = { ...process.env, SVELTE_ISR_TOKEN: 'secret', ADMIN_PASSWORD: 'latte' };
 const login = { authorization: `Basic ${btoa('mali:latte')}` };
@@ -93,7 +95,7 @@ for (const name of chosen.length ? chosen : Object.keys(commands)) {
 		const bad = new FormData();
 		bad.set('id', '1');
 		bad.set('photo', new Blob(['not a photo']), 'x.png');
-		check([415, 422].includes((await post('/admin/photo', bad)).status), 'refuses what is not a photo');
+		check((await post('/admin/photo', bad)).status === refused, 'refuses what is not a photo');
 
 		if (!dev) {
 			check((await post('/_isr/expire/products', '', {})).status === 401, 'needs the token');

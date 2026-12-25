@@ -71,3 +71,7 @@ SvelteKit ไม่มี ISR ในตัวเมื่อรันบนเ�
 | `bench/` | การวัดทั้งหมด |
 
 ทดสอบด้วย `cargo test` (ต้องมี ffmpeg)
+
+## License
+
+[MIT](LICENSE)

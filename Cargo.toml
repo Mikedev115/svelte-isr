@@ -2,6 +2,9 @@
 name = "svelte-isr"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.92"
+license = "MIT"
+repository = "https://github.com/Mikedev115/svelte-isr"
 description = "What Svelte needs around it, in one Rust library: page rendering, ISR, images and video. No SvelteKit, no Node at runtime."
 
 [features]

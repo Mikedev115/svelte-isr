@@ -3,6 +3,7 @@
 	"version": "0.1.0",
 	"description": "Svelte components and build setup for the svelte-isr Rust library",
 	"repository": "github:Mikedev115/svelte-isr",
+	"license": "MIT",
 	"type": "module",
 	"files": ["js"],
 	"svelte": "./js/index.js",

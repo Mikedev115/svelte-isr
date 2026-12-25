@@ -205,5 +205,5 @@
 			</nav>
 		</section>
 	</main>
-	<footer>หน้านี้เขียนด้วย Svelte ตัวอย่างทั้ง 4 ชิ้นใช้ JavaScript รวม {kb(script)} KB</footer>
+	<footer>ใช้ได้ฟรีภายใต้ <a href="https://github.com/Mikedev115/svelte-isr/blob/main/LICENSE">MIT license</a> · หน้านี้เขียนด้วย Svelte ตัวอย่างทั้ง 4 ชิ้นใช้ JavaScript รวม {kb(script)} KB</footer>
 </Frame>

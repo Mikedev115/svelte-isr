@@ -3,6 +3,7 @@
 use std::{
     convert::Infallible,
     fs,
+    io::{BufRead, BufReader},
     path::Path as FilePath,
     process::{Child, Command, Stdio},
     sync::{
@@ -101,27 +102,22 @@ async fn start(backend: Router) -> Site {
 async fn start_with(backend: &str) -> Site {
     let files = tempfile::tempdir().unwrap();
     write_dist(files.path(), backend);
-    // free when asked, and nothing else here takes ports in between
-    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
-    let address = free.to_string();
-    let program = Command::new(env!("CARGO_BIN_EXE_svelte-isr"))
+    let mut program = Command::new(env!("CARGO_BIN_EXE_svelte-isr"))
         .arg(files.path())
-        .env("ADDRESS", &address)
+        // the system picks a free port, and the program says which
+        .env("ADDRESS", "127.0.0.1:0")
         .env("SVELTE_ISR_TOKEN", "secret")
         .env("RUST_LOG", "error")
         .env_remove("BACKEND")
         .env_remove("MEDIA_DIR")
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    let site = Site { program, address, _files: files };
-    for _ in 0..200 {
-        if TcpStream::connect(&site.address).await.is_ok() {
-            return site;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    panic!("the program did not start");
+    let mut lines = BufReader::new(program.stdout.take().unwrap()).lines();
+    let address = lines.find_map(|line| {
+        Some(line.unwrap().strip_prefix("open")?.trim().strip_prefix("http://")?.to_owned())
+    });
+    Site { program, address: address.expect("the program did not start"), _files: files }
 }
 
 impl Site {

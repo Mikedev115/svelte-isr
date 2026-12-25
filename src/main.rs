@@ -7,6 +7,7 @@
 use std::{
     collections::{HashMap, HashSet},
     env, fs,
+    io::Write,
     net::SocketAddr,
     path::{Path as FilePath, PathBuf},
     time::Duration,
@@ -111,7 +112,7 @@ async fn run() -> Result<(), Error> {
     if !media_only {
         let backend = var("BACKEND").unwrap_or_else(|| settings.backend.clone());
         router = pages(&dist, &settings, &backend, isr.clone(), media.clone())?;
-        println!("backend  {backend}");
+        say(format_args!("backend  {backend}"));
     }
     if let Some(media) = &media {
         router = router.nest_service("/media", media.service());
@@ -121,7 +122,7 @@ async fn run() -> Result<(), Error> {
     let address = var("ADDRESS").unwrap_or_else(|| "127.0.0.1:3000".into());
     let listener =
         TcpListener::bind(&address).await.map_err(|error| format!("{address}: {error}"))?;
-    println!("open     http://{}", listener.local_addr()?);
+    say(format_args!("open     http://{}", listener.local_addr()?));
     // send small files at once instead of waiting up to 40 ms for more data
     let listener = listener.tap_io(|connection| {
         let _ = connection.set_nodelay(true);
@@ -129,6 +130,11 @@ async fn run() -> Result<(), Error> {
     let service = router.into_make_service_with_connect_info::<SocketAddr>();
     axum::serve(listener, service).with_graceful_shutdown(shutdown()).await?;
     Ok(())
+}
+
+/// Unlike `println!`, does not stop the server when nobody reads its output.
+fn say(line: std::fmt::Arguments) {
+    let _ = writeln!(std::io::stdout(), "{line}");
 }
 
 fn read_settings(dist: &FilePath) -> Result<Settings, Error> {

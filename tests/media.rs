@@ -414,8 +414,9 @@ async fn hdr_and_browser_recordings() {
     let hdr = make(
         &files,
         "hdr.mov",
-        "-f lavfi -i testsrc2=size=320x180:rate=10:duration=1 -c:v libx265 -x265-params log-level=error -pix_fmt yuv420p10le \
-         -color_primaries bt2020 -color_trc arib-std-b67 -colorspace bt2020nc",
+        "-f lavfi -i testsrc2=size=320x180:rate=10:duration=1 \
+         -vf setparams=color_primaries=bt2020:color_trc=arib-std-b67:colorspace=bt2020nc \
+         -c:v libx265 -x265-params log-level=error -pix_fmt yuv420p10le",
     );
     let Asset::Video(video) = setup.media.save_file(&hdr).await.unwrap() else { panic!() };
     assert_eq!(setup.finished(&video.id).await.status, VideoStatus::Ready);

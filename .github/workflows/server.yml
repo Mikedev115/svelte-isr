@@ -67,6 +67,8 @@ jobs:
           node-version: 22
       - run: npm ci && npm run build
         working-directory: backends/web
+      - run: go build -o ../../target/ .
+        working-directory: backends/go
       - run: node test.js go && node test.js go --dev
         working-directory: backends
         env:

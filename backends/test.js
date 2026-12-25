@@ -40,12 +40,12 @@ function run([command, ...args], cwd) {
 		});
 }
 
-async function until(url) {
-	for (let tries = 0; tries < 300; tries++) {
+async function until(url, seconds) {
+	for (const end = Date.now() + seconds * 1000; Date.now() < end; ) {
 		if (await fetch(url).then(() => true, () => false)) return;
 		await new Promise((resolve) => setTimeout(resolve, 100));
 	}
-	throw new Error(`${url} did not start`);
+	throw new Error(`${url} did not start in ${seconds} seconds`);
 }
 
 for (const name of chosen.length ? chosen : Object.keys(commands)) {
@@ -55,8 +55,9 @@ for (const name of chosen.length ? chosen : Object.keys(commands)) {
 	let checks = 0;
 	const check = (condition, what) => (assert.ok(condition, `${name}: ${what}`), checks++);
 	try {
-		await until('http://127.0.0.1:8080/api/products');
-		await until(`${SITE}/api/products`);
+		// `go run` and `cargo run` compile first
+		await until('http://127.0.0.1:8080/api/products', 180);
+		await until(`${SITE}/api/products`, 30);
 
 		let home = await get('/');
 		check(home.status === 200 && home.text.includes('<h1>ร้านกาแฟ</h1>'), 'renders the page');

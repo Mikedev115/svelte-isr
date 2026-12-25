@@ -15,7 +15,7 @@ fs.rmSync(new URL('dist/manifest.json', import.meta.url));
 
 const highlighter = await createHighlighter({
 	themes: ['github-light-high-contrast', 'github-dark-high-contrast'],
-	langs: ['html', 'ini', 'js', 'json', 'jsx', 'rust', 'sh', 'svelte', 'toml']
+	langs: ['docker', 'go', 'html', 'http', 'ini', 'js', 'json', 'jsx', 'python', 'rust', 'sh', 'svelte', 'toml']
 });
 const highlight = (code, lang) =>
 	highlighter

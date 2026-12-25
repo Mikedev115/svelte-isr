@@ -4,6 +4,9 @@
 //! - [`isr`]: keeps rendered pages and refreshes them in the background
 //! - [`media`]: turns any image into WebP and any video into MP4
 //!
+//! The `svelte-isr` program (feature `server`) puts these in front of a backend
+//! in any language. This library is for doing the same inside a Rust program.
+//!
 //! Each part is a Cargo feature and works without the others.
 
 #[cfg(feature = "isr")]

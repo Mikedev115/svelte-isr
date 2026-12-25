@@ -1,36 +1,57 @@
 ---
 title: ขึ้นเซิร์ฟเวอร์จริง
-summary: ไฟล์โปรแกรมหนึ่งไฟล์กับโฟลเดอร์ dist
+summary: โปรแกรมหนึ่งไฟล์กับโฟลเดอร์ dist วางหน้าหลังบ้านของคุณ
 ---
 
 ## เอาอะไรขึ้นบ้าง
 
 ```sh
 npm ci && npm run build
-cargo build --release
+```
+
+แล้วโหลดโปรแกรมที่ตรงกับเซิร์ฟเวอร์จาก[หน้า Releases](https://github.com/Mikedev115/svelte-isr/releases) เช่น Linux ทั่วไป
+
+```sh
+curl -L https://github.com/Mikedev115/svelte-isr/releases/latest/download/svelte-isr-linux-x64.gz | gunzip > svelte-isr
+chmod +x svelte-isr
 ```
 
 เซิร์ฟเวอร์ต้องการแค่นี้
 
 ```text
 /srv/my-shop/
-├─ my-shop     จาก target/release/my-shop
-├─ dist/       จาก npm run build
-└─ media/      สร้างเองตอนรัน ต้องสำรองข้อมูล
+├─ svelte-isr   โปรแกรม
+├─ dist/        จาก npm run build
+├─ media/       สร้างเองตอนรัน ต้องสำรองข้อมูล
+└─ backend      หลังบ้านของคุณ
 ```
 
-ไม่ต้องลง Node หรือ Rust บนเซิร์ฟเวอร์ ลง `ffmpeg` ถ้าใช้วิดีโอ และ build บนระบบเดียวกับเซิร์ฟเวอร์ (เช่น Linux กับ Linux)
+ไม่ต้องลง Node หรือ Rust บนเซิร์ฟเวอร์ ลง `ffmpeg` ถ้าใช้วิดีโอ
+
+มีให้สำหรับ Linux (x64, arm64), macOS (Intel, Apple) และ Windows (x64) Linux ต้องใหม่เท่า Ubuntu 22.04 หรือ Debian 12 ขึ้นไป ยังใช้กับ Alpine ไม่ได้
+
+## ตั้งค่าบนเซิร์ฟเวอร์
+
+ค่าจาก `vite.config.js` ติดไปกับ `dist` แล้ว ตัวแปรพวกนี้เปลี่ยนทับได้โดยไม่ต้อง build ใหม่
+
+| ตัวแปร | เริ่มต้น | |
+|---|---|---|
+| `ADDRESS` | `127.0.0.1:3000` | ที่ที่ `svelte-isr` รอรับคน |
+| `BACKEND` | จาก `vite.config.js` | ที่อยู่หลังบ้าน เป็น `http://` เท่านั้น |
+| `SVELTE_ISR_TOKEN` | ไม่มี | รหัสลับของ `/_isr` |
+| `MEDIA_DIR` | จาก `vite.config.js` | โฟลเดอร์รูปและวิดีโอ |
 
 ## ตั้งให้รันตลอด
 
-```ini title="/etc/systemd/system/my-shop.service"
+```ini title="/etc/systemd/system/my-shop-web.service"
 [Unit]
-Description=my-shop
+Description=my-shop web
 After=network.target
 
 [Service]
 WorkingDirectory=/srv/my-shop
-ExecStart=/srv/my-shop/my-shop
+ExecStart=/srv/my-shop/svelte-isr dist
+EnvironmentFile=/etc/my-shop.env
 User=my-shop
 Restart=always
 NoNewPrivileges=true
@@ -44,11 +65,35 @@ WantedBy=multi-user.target
 
 ```sh
 sudo useradd --system my-shop
+echo "SVELTE_ISR_TOKEN=$(openssl rand -hex 32)" | sudo tee /etc/my-shop.env > /dev/null
+sudo chmod 600 /etc/my-shop.env
 sudo mkdir -p /srv/my-shop/media && sudo chown my-shop /srv/my-shop/media
-sudo systemctl enable --now my-shop
+sudo systemctl enable --now my-shop-web
 ```
 
+หลังบ้านทำเป็นอีก service หนึ่งแบบเดียวกัน ใช้ `EnvironmentFile` เดียวกัน
+
 `ProtectSystem` กับ `ReadWritePaths` ทำให้โปรแกรมเขียนได้แค่โฟลเดอร์ `media` ถ้ามีไฟล์อัปโหลดเจาะ ffmpeg ได้ ความเสียหายก็อยู่ในนั้น
+
+## Docker
+
+```docker title="Dockerfile"
+FROM node:22 AS build
+WORKDIR /app
+COPY package*.json .npmrc ./
+RUN npm ci
+COPY . .
+RUN npm run build && cp "$(npx svelte-isr path | tail -1)" svelte-isr
+
+FROM debian:12-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+COPY --from=build /app/svelte-isr /app/dist /app/
+ENV ADDRESS=0.0.0.0:3000 BACKEND=http://backend:8080
+CMD ["./svelte-isr", "."]
+```
+
+`backend` คือชื่อ container ของหลังบ้าน เก็บ `/app/media` ไว้ใน volume
 
 ## HTTPS
 
@@ -62,28 +107,16 @@ shop.example.com {
 
 ใช้ nginx ก็ได้ แต่ต้องเพิ่ม `client_max_body_size 512m;` ไม่อย่างนั้นอัปโหลดไฟล์เกิน 1 MB ไม่ได้
 
-## ส่งไฟล์เล็กให้ทันที
-
-บรรทัดนี้บอกระบบว่าไม่ต้องรอรวมข้อมูลก่อนส่ง ไฟล์ CSS และ JS จึงไปถึงเร็วขึ้น
-
-```rust
-use axum::serve::ListenerExt;
-
-let listener = tokio::net::TcpListener::bind("127.0.0.1:3000").await?.tap_io(|connection| {
-    let _ = connection.set_nodelay(true);
-});
-```
+อย่าเปิดพอร์ตของหลังบ้าน (8080) ให้คนนอกเข้าตรงๆ
 
 ## ก่อนเปิดให้คนใช้
 
 - [ ] หน้าอัปโหลดและหน้าผู้ดูแลมีระบบ login
-- [ ] หน้าที่มีข้อมูลส่วนตัวไม่ได้อยู่ใต้ `IsrLayer`
+- [ ] หน้าที่มีข้อมูลส่วนตัวไม่ได้อยู่ใน `cache`
 - [ ] สำรองโฟลเดอร์ `media` และฐานข้อมูล
-- [ ] ลองปิดฐานข้อมูลแล้วเปิดหน้าเว็บดู
+- [ ] ลองปิดหลังบ้านแล้วเปิดหน้าเว็บดู
 - [ ] เปิดด้วยมือถือจริง ทั้ง iPhone และ Android
 
 ## หลายเครื่อง
 
-ตอนนี้ออกแบบมาสำหรับ**เครื่องเดียว** หน้าที่เก็บอยู่ในแรม และโฟลเดอร์ `media` ใช้ได้ทีละโปรเซส ถ้าเปิดสองเครื่อง คำสั่งอัปเดตจะไม่ข้ามเครื่อง
-
-เครื่องเดียวไปได้ไกลกว่าที่คิด หน้าร้านใน[ผลวัด](https://github.com/Mikedev115/svelte-isr/tree/main/bench) รับได้ราว 86,000 ครั้งต่อวินาทีบน 4 คอร์
+`svelte-isr` ออกแบบมาให้รัน**ตัวเดียว** หน้าที่เก็บอยู่ในแรม และโฟลเดอร์ `media` ใช้ได้ทีละโปรเซส ถ้าเปิดสองตัว คำสั่งอัปเดตจะไม่ข้ามเครื่อง ส่วนหลังบ้านจะมีกี่ตัวก็ได้ ถ้ามีตัวกระจายงาน (load balancer) อยู่ข้างหน้า

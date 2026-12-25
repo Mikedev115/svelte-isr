@@ -21,8 +21,14 @@ web = ["dep:axum-core", "dep:deno_core", "dep:http-body", "dep:serde", "dep:serd
 # the JavaScript engine for `web`: choose one
 quickjs = ["deno_core?/quickjs"]
 v8 = ["deno_core?/v8", "deno_core?/v8_use_custom_libcxx"]
+# the `svelte-isr` program, for backends in any language
+server = [
+    "isr", "media", "web", "dep:axum", "dep:hyper", "dep:hyper-util", "dep:tower-layer", "dep:tracing-subscriber",
+    "tokio/net", "tokio/rt-multi-thread", "tokio/signal", "tower-http/compression-br", "tower-http/compression-gzip",
+]
 
 [dependencies]
+axum = { version = "0.8", optional = true }
 axum-core = { version = "0.5", optional = true }
 base64 = { version = "0.22", optional = true }
 brotli = { version = "8", optional = true }
@@ -35,6 +41,8 @@ heic-decoder = { version = "0.1.1", optional = true }
 http = "1"
 http-body = { version = "1", optional = true }
 http-body-util = "0.1"
+hyper = { version = "1", optional = true }
+hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"], optional = true }
 image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"], optional = true }
 libc = { version = "0.2", optional = true }
 moka = { version = "0.12", features = ["sync"], optional = true }
@@ -47,6 +55,7 @@ tower-http = { version = "0.6", features = ["fs"], optional = true }
 tower-layer = { version = "0.3", optional = true }
 tower-service = "0.3"
 tracing = { version = "0.1", optional = true }
+tracing-subscriber = { version = "0.3", features = ["env-filter"], optional = true }
 webp = { version = "0.3", default-features = false, optional = true }
 xxhash-rust = { version = "0.8", features = ["xxh3"], optional = true }
 
@@ -55,6 +64,9 @@ axum = "0.8"
 brotli = "8"
 flate2 = "1"
 futures-util = "0.3"
+http-body-util = "0.1"
+hyper = "1"
+hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
 image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"] }
 serde_json = "1"
 tempfile = "3"
@@ -69,6 +81,11 @@ image.opt-level = 3
 png.opt-level = 3
 sha2.opt-level = 3
 zune-jpeg.opt-level = 3
+
+[[bin]]
+name = "svelte-isr"
+path = "src/main.rs"
+required-features = ["server"]
 
 [[example]]
 name = "convert"
@@ -85,3 +102,7 @@ required-features = ["isr"]
 [[test]]
 name = "media"
 required-features = ["media"]
+
+[[test]]
+name = "server"
+required-features = ["server"]

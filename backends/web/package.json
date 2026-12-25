@@ -1,0 +1,15 @@
+{
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"dev": "svelte-isr dev",
+		"build": "svelte-isr build",
+		"start": "svelte-isr start"
+	},
+	"devDependencies": {
+		"@sveltejs/vite-plugin-svelte": "^7.4.0",
+		"svelte": "^5.63.0",
+		"svelte-isr": "file:../..",
+		"vite": "^8.4.6"
+	}
+}

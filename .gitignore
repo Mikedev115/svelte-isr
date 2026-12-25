@@ -10,3 +10,6 @@ node_modules/
 .next/
 .svelte-kit/
 /bench/shop/kit/build/
+__pycache__/
+/backends/web/media/
+/backends/go/shop

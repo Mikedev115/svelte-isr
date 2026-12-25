@@ -89,8 +89,11 @@ impl Web {
                 .map_err(|error| Error(format!("{}: {error}, run the Vite build", path.display())))
         };
         let script: Arc<str> = read("server/server.js")?.into();
-        let manifest = read("client/manifest.json")?;
+        let manifest = read("client/.vite/manifest.json")?;
         let assets = page_assets(&manifest, |file| read(&format!("client/{file}")))?.into();
+
+        // `template` in vite.config.js
+        let template = fs::read_to_string(dist.as_ref().join("server/template.html")).ok();
 
         let (jobs, queue) = mpsc::channel();
         let queue = Arc::new(Mutex::new(queue));
@@ -104,7 +107,7 @@ impl Web {
         Ok(Self {
             jobs,
             assets,
-            template: Arc::new(split(TEMPLATE)?),
+            template: Arc::new(split(template.as_deref().unwrap_or(TEMPLATE))?),
             files: dist.as_ref().join("client/assets"),
         })
     }
@@ -272,7 +275,7 @@ fn page_assets(
     read: impl Fn(&str) -> Result<String, Error>,
 ) -> Result<HashMap<String, String>, Error> {
     let manifest: HashMap<String, Chunk> = serde_json::from_str(manifest)
-        .map_err(|error| Error(format!("client/manifest.json: {error}")))?;
+        .map_err(|error| Error(format!("client/.vite/manifest.json: {error}")))?;
     let mut pages = HashMap::new();
     for (key, start) in manifest.iter().filter(|(_, chunk)| chunk.is_entry) {
         // the page and everything it imports, each once
@@ -312,7 +315,7 @@ fn page_assets(
         pages.insert(start.name.clone(), tags);
     }
     if pages.is_empty() {
-        return Err(Error("client/manifest.json has no pages".into()));
+        return Err(Error("client/.vite/manifest.json has no pages".into()));
     }
     Ok(pages)
 }

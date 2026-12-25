@@ -1,42 +1,45 @@
 # svelte-isr
 
-หน้า Svelte ที่เสิร์ฟจาก Rust พร้อม ISR (เก็บหน้าไว้แจก แล้วทำหน้าใหม่เบื้องหลัง) รูป และวิดีโอ ไม่ใช้ SvelteKit และไม่ต้องมี Node บนเซิร์ฟเวอร์
+หน้าบ้านเป็น Svelte หลังบ้านเป็นภาษาอะไรก็ได้ `svelte-isr` เรนเดอร์หน้า ทำ ISR (เก็บหน้าไว้แจก แล้วทำหน้าใหม่เบื้องหลัง) และแปลงรูปกับวิดีโอให้ หลังบ้านทำแค่ตอบ JSON
 
-*Serve Svelte pages from Rust, with ISR, image and video conversion built in. No SvelteKit, no Node at runtime. The documentation is in Thai.*
+*Svelte pages for a backend in any language. Your backend answers with JSON and an `X-Svelte-Page` header; svelte-isr renders the page, keeps it (ISR), and converts images and video. The documentation is in Thai.*
 
-**[เริ่มต้นใช้งาน](docs/1-start.md)** · [Svelte ใน 10 นาที](docs/2-svelte.md) · [หน้าเว็บ](docs/3-pages.md) · [ISR](docs/4-isr.md) · [รูปและวิดีโอ](docs/5-media.md) · [ขึ้นเซิร์ฟเวอร์จริง](docs/6-deploy.md) · [ค่าทั้งหมด](docs/7-reference.md) · [แก้ปัญหา](docs/8-help.md)
+**[เริ่มต้นใช้งาน](docs/1-start.md)** · [Svelte ใน 10 นาที](docs/2-svelte.md) · [หน้าเว็บ](docs/3-pages.md) · [ISR](docs/4-isr.md) · [รูปและวิดีโอ](docs/5-media.md) · [ขึ้นเซิร์ฟเวอร์จริง](docs/6-deploy.md) · [ค่าทั้งหมด](docs/7-reference.md) · [แก้ปัญหา](docs/8-help.md) · [ฝังใน Rust](docs/9-rust.md)
 
-```rust
-let router = Router::new()
-    .route("/", get(home))
-    .route_layer(IsrLayer::new(isr))
-    .nest_service("/assets", web.assets())
-    .with_state(web);
+## หลังบ้านพูดแค่นี้
 
-async fn home(State(web): State<Web>) -> impl IntoResponse {
-    let products = products_from_database().await;
-    web.page("Home", &json!({ "products": products })).await.tag("products")
-}
+```http
+HTTP/1.1 200 OK
+Content-Type: application/json
+X-Svelte-Page: Home
+X-Isr-Tags: products
+
+{ "products": [{ "id": 1, "name": "กาแฟ", "price": 60 }] }
 ```
+
+ไม่ต้องลงไลบรารีในหลังบ้าน [ร้านเดียวกันด้วย Go, Python และ Rust](backends/) ใช้หน้าบ้านชุดเดียวกัน และผ่านเทสต์ชุดเดียวกัน
 
 ```svelte
 <script>
-	import { Image } from 'svelte-isr';
 	let { products } = $props();
 </script>
 
 {#each products as product (product.id)}
-	<Image image={product.photo} alt={product.name} />
+	<p>{product.name} {product.price} บาท</p>
 {/each}
 ```
 
+ข้อมูลเปลี่ยนเมื่อไร ตอบ `X-Isr-Expire: products` ทุกหน้าที่ใช้สินค้าก็ใหม่ทันที
+
 ## ได้อะไรบ้าง
 
-| ส่วน | ทำอะไร | feature |
-|---|---|---|
-| `Web` | เรนเดอร์ Svelte ในโปรแกรม Rust แยก CSS/JS ตามหน้า ฝัง CSS และบีบอัดให้ | `web` |
-| `Isr` | เก็บหน้าไว้แจก อัปเดตเบื้องหลัง สั่งอัปเดตด้วยป้าย และยังเปิดได้ตอนฐานข้อมูลล่ม | `isr` |
-| `Media` | HEIC, PNG, TIFF ฯลฯ เป็น WebP หลายขนาด วิดีโอเป็น MP4 ด้วย ffmpeg | `media` |
+- **`svelte-isr dev`** บันทึกไฟล์แล้วหน้าเว็บเปลี่ยนทันที
+- **ISR** คนแห่มาร้อยคน ถามหลังบ้านครั้งเดียว และหน้าเว็บยังเปิดได้ตอนหลังบ้านล่ม
+- **CSS/JS** แยกตามหน้า ฝัง CSS เล็กๆ และบีบอัดตั้งแต่ตอน build
+- **รูปและวิดีโอ** HEIC, PNG, TIFF ฯลฯ เป็น WebP หลายขนาด วิดีโอเป็น MP4 ด้วย ffmpeg
+- **ส่งต่ออย่างอื่นตามเดิม** API, ฟอร์ม, cookie, redirect, WebSocket
+
+เซิร์ฟเวอร์เป็นโปรแกรมไฟล์เดียว ข้างในเขียนด้วย Rust แต่คุณไม่ต้องรู้หรือลง Rust
 
 ## ตัวเลข
 
@@ -55,22 +58,24 @@ SvelteKit ไม่มี ISR ในตัวเมื่อรันบนเ�
 ## ควรรู้ก่อนใช้
 
 - รุ่น 0.1 ยังไม่มีเว็บใหญ่ใช้จริง
-- ออกแบบมาสำหรับเซิร์ฟเวอร์เครื่องเดียว หน้าที่เก็บอยู่ในแรม
-- `IsrLayer` ใช้กับหน้าที่ทุกคนเห็นเหมือนกันเท่านั้น [อ่านเหตุผล](docs/4-isr.md#อย่าใช้กับหน้าส่วนตัว)
-- ใช้ `await` ในคอมโพเนนต์ไม่ได้ ดึงข้อมูลใน Rust แล้วส่งเป็น props
+- `svelte-isr` รันได้ตัวเดียว หน้าที่เก็บอยู่ในแรม ส่วนหลังบ้านมีกี่ตัวก็ได้
+- เก็บไว้แจกได้เฉพาะหน้าที่ทุกคนเห็นเหมือนกัน หลังบ้านจะไม่ได้รับ cookie ในหน้าเหล่านั้น
+- ใช้ `await` ในคอมโพเนนต์ไม่ได้ ดึงข้อมูลในหลังบ้านแล้วส่งมา
+- เปลี่ยนหน้าด้วยการโหลดหน้าใหม่ตามปกติ ไม่ใช่แบบแอปหน้าเดียว (SPA)
 - คอมโพเนนต์ที่วนไม่รู้จบจะทำให้ตัวเรนเดอร์ค้างไปหนึ่งตัวจนกว่าจะเปิดโปรแกรมใหม่
-- ยังไม่มีโหมดที่หน้าเว็บอัปเดตเองตอนบันทึกไฟล์
 
 ## ในรีโปนี้
 
 | โฟลเดอร์ | |
 |---|---|
-| `src/`, `js/` | ไลบรารีฝั่ง Rust และฝั่ง Svelte |
-| `demo/` | ตัวอย่างเต็ม: `npm install && npm run build && cargo run --release` |
+| `js/` | ส่วนที่ใช้ในโปรเจกต์ Svelte: คำสั่ง, `<Image>`, `<Video>` |
+| `src/` | โปรแกรมเซิร์ฟเวอร์ และไลบรารี Rust ที่มันใช้ |
+| `backends/` | ร้านเดียวกันด้วย Go, Python และ Rust พร้อมเทสต์ |
+| `demo/` | ตัวอย่างแบบฝังใน Rust: `npm install && npm run build && cargo run --release` |
 | `docs/`, `site/` | เอกสาร และเว็บที่สร้างจากเอกสาร: `cd site && npm ci && npm run build` |
 | `bench/` | การวัดทั้งหมด |
 
-ทดสอบด้วย `cargo test` (ต้องมี ffmpeg)
+ทดสอบด้วย `cargo test --features server` (ต้องมี ffmpeg)
 
 ## License
 

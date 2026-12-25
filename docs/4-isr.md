@@ -9,74 +9,111 @@ ISR (Incremental Static Regeneration) คือการเก็บหน้า
 
 ## เปิดใช้
 
-```rust
-let isr = Isr::default();
+บอกว่าหน้าไหนที่**ทุกคนเห็นเหมือนกัน** หน้าอื่นไม่ถูกเก็บ
 
-let router = Router::new()
-    .route("/", get(home))
-    .route("/product/{id}", get(product))
-    .route_layer(IsrLayer::new(isr.clone()))   // มีผลกับ route ข้างบนเท่านั้น
-    .route("/cart", get(cart))                 // หน้านี้ไม่ถูกเก็บ
-    .with_state(app);
+```js title="vite.config.js"
+import { svelteIsr } from 'svelte-isr/vite';
+
+export default svelteIsr({
+	cache: ['/', '/product/{id}', '/blog/{*rest}']
+});
 ```
+
+`{id}` แทนหนึ่งช่วงระหว่าง `/` ส่วน `{*rest}` แทนทุกอย่างที่เหลือ
+
+เพื่อกันพลาด หลังบ้าน**จะไม่ได้รับ** cookie, `Authorization`, IP หรือ header อื่นของผู้ใช้ในหน้าเหล่านี้ ข้อมูลส่วนตัวจึงหลุดเข้าไปในหน้าที่แจกทุกคนไม่ได้
+
+## ติดป้าย แล้วสั่งอัปเดตทีละป้าย
+
+หน้าไหนใช้ข้อมูลอะไร ให้หลังบ้านติดป้าย (tag) ไว้
+
+```http
+X-Svelte-Page: Product
+X-Isr-Tags: products, product-7
+```
+
+พอข้อมูลเปลี่ยน ใส่ header เดียวในคำตอบของคำขอที่เปลี่ยนมัน
+
+```http
+HTTP/1.1 303 See Other
+Location: /admin
+X-Isr-Expire: product-7
+```
+
+ทุกหน้าที่มีป้ายนั้นอัปเดตพร้อมกัน ไม่ต้องเรียก API เพิ่ม และไม่ต้องใช้รหัสลับ ตัวอย่างเต็มใน Go
+
+```go
+func setPrice(w http.ResponseWriter, r *http.Request) {
+	save(r.FormValue("id"), r.FormValue("price"))   // บันทึกก่อน
+	w.Header().Set("X-Isr-Expire", "products")      // แล้วค่อยสั่ง
+	http.Redirect(w, r, "/admin", http.StatusSeeOther)
+}
+```
+
+| header | คนถัดไป | เหมาะกับ |
+|---|---|---|
+| `X-Isr-Expire` | รอของใหม่ ไม่มีทางเห็นของเก่า | ราคา ของที่ลบแล้ว |
+| `X-Isr-Refresh` | เห็นของเก่าทันที ของใหม่ตามมา | บทความ รายการสินค้า |
+
+ใช้ป้ายเป็นอักษรอังกฤษกับตัวเลข บางภาษา เช่น Python ใส่อักษรไทยใน header ไม่ได้
+
+## ข้อมูลเปลี่ยนโดยไม่มีใครกดอะไร
+
+เช่น งานตั้งเวลา หรือสคริปต์ที่แก้ฐานข้อมูลเอง ให้เรียกตรงๆ
+
+```sh
+curl -X POST http://127.0.0.1:3000/_isr/expire/products \
+  -H "Authorization: Bearer $SVELTE_ISR_TOKEN"
+```
+
+ตั้ง `SVELTE_ISR_TOKEN` เป็นรหัสลับยาวๆ เช่นจาก `openssl rand -hex 32` ให้ทั้ง `svelte-isr` และหลังบ้าน ถ้าไม่ตั้ง ทางนี้ปิดอยู่ มี `/_isr/refresh/{tag}` ด้วย
 
 ## หน้าสดได้นานแค่ไหน
 
-```rust
-web.page("News", &props).await.revalidate(300);   // 5 นาที
-web.page("About", &props).await.on_demand();      // จนกว่าจะสั่ง
-web.page("Live", &props).await.revalidate(0);     // ไม่เก็บ
-```
+| `X-Isr-Revalidate` | แปลว่า |
+|---|---|
+| ไม่ใส่ | 60 วินาที |
+| `300` | 5 นาที |
+| `never` | จนกว่าจะสั่ง |
+| `0` | ไม่เก็บ |
 
-ไม่กำหนดคือ 60 วินาที
-
-## สั่งอัปเดตเอง
-
-ติดป้าย (tag) ให้หน้า แล้วสั่งทีละป้าย หน้าที่ใช้สินค้า 7 จะอัปเดตพร้อมกันทุกหน้าไม่ว่ามีกี่หน้า
-
-```rust
-web.page("Product", &props).await.tag("products").tag("product-7");
-```
-
-| คำสั่ง | คนถัดไป | เหมาะกับ |
-|---|---|---|
-| `isr.revalidate_tag("products")` | เห็นของเก่าทันที ของใหม่ตามมา | บทความ รายการสินค้า |
-| `isr.expire_tag("product-7")` | รอของใหม่ ไม่มีทางเห็นของเก่า | ราคา ของที่ลบแล้ว |
-
-มี `revalidate_path("/news")` และ `expire_path("/news")` สำหรับสั่งทีละหน้าด้วย
-
-**บันทึกลงฐานข้อมูลก่อน แล้วค่อยสั่ง** ถ้าสลับกัน หน้าใหม่อาจสร้างจากข้อมูลเก่า
+`Cache-Control: private` หรือ `no-store` จากหลังบ้าน ก็แปลว่าไม่เก็บเหมือนกัน
 
 ## สิ่งที่ผู้ใช้จะไม่เจอ
 
 - **คนแรกที่ซวย** หน้าหมดอายุแล้วคนแรกก็ไม่ต้องรอ
-- **ฐานข้อมูลล่มแล้วเว็บล่มตาม** หน้าเก่ายังเปิดได้ และลองใหม่ทุก 5 วินาที
-- **คนแห่เข้าพร้อมกัน** ร้อยคนเปิดหน้าใหม่พร้อมกัน เรนเดอร์ครั้งเดียว
+- **หลังบ้านล่มแล้วเว็บล่มตาม** หน้าที่เก็บไว้ยังเปิดได้ และลองใหม่ทุก 5 วินาที
+- **คนแห่เข้าพร้อมกัน** ร้อยคนเปิดหน้าใหม่พร้อมกัน ถามหลังบ้านครั้งเดียว
 - **ข้อมูลเก่าค้าง** สั่งอัปเดตตอนที่หน้ากำลังเรนเดอร์อยู่ หน้านั้นจะถูกทำใหม่
 
-## หน้าที่มี query
+## หน้าที่มี query หรือหลายภาษา
 
 ค่าเริ่มต้นคือตัด query ทิ้งทั้งหมด `?utm_source=...` จึงไม่ทำให้เก็บหน้าซ้ำ บอกเฉพาะตัวที่เปลี่ยนหน้าจริง
 
-```rust
-IsrLayer::new(isr.clone())
-    .query(["page", "sort"])
-    .headers([header::ACCEPT_LANGUAGE])   // หนึ่งหน้าต่อหนึ่งภาษา
+```js
+svelteIsr({
+	cache: ['/', '/search'],
+	query: ['q', 'page'],
+	headers: ['accept-language'] // หนึ่งหน้าต่อหนึ่งค่า
+});
 ```
 
-## อย่าใช้กับหน้าส่วนตัว
+## ชื่อผู้ใช้หรือตะกร้าบนหน้าที่เก็บไว้
 
-หน้าที่เก็บไว้แจกทุกคนเหมือนกัน เพื่อกันพลาด `IsrLayer` จะตัด cookie, `Authorization`, header และ query ที่ไม่ได้ระบุไว้ออกก่อนถึงโค้ดของคุณ
+ให้เบราว์เซอร์โหลดส่วนนั้นเองหลังหน้าขึ้นแล้ว
 
-ช่องที่ยังเหลือคือ **request extension** (ข้อมูลที่ middleware แนบมา) เพราะ Axum ต้องใช้ อย่าอ่านผู้ใช้จาก `Extension` ใน route ที่เก็บหน้า
+```svelte title="web/Cart.svelte"
+<script>
+	let count = $state(0);
 
-อยากโชว์ชื่อผู้ใช้หรือตะกร้าในหน้าที่เก็บไว้ ให้โหลดส่วนนั้นจากเบราว์เซอร์ด้วย `fetch` ใน `$effect`
+	$effect(() => {
+		fetch('/api/cart')
+			.then((answer) => answer.json())
+			.then((cart) => (count = cart.count));
+	});
+</script>
 
-ผู้ดูแลที่ต้องเห็นของสดเสมอข้ามได้
-
-```rust
-IsrLayer::new(isr.clone())
-    .bypass(|request| request.headers.contains_key("x-preview"))
+<a href="/cart">ตะกร้า {count}</a>
 ```
 
 ## ดูว่าทำงานหรือยัง
@@ -92,12 +129,4 @@ curl -I http://127.0.0.1:3000/
 | `MISS` | เรนเดอร์ให้เดี๋ยวนั้น |
 | `ERROR` | เรนเดอร์ไม่ได้ และไม่มีหน้าเก่า |
 
-ไม่มี header นี้ แปลว่า route นั้นไม่ได้ผ่าน `IsrLayer`
-
-## ใช้กับอย่างอื่นที่ไม่ใช่ Svelte
-
-`IsrLayer` เก็บคำตอบของ service ไหนก็ได้ที่ใช้ Tower ส่งคำสั่งผ่าน header ได้เลย
-
-```rust
-([("x-isr-tags", "report"), ("x-isr-revalidate", "3600")], Json(report))
-```
+ไม่มี header นี้ แปลว่าหน้านั้นไม่อยู่ใน `cache` ส่วน `svelte-isr dev` ไม่เก็บหน้าไว้เลย จึงไม่มี header นี้เช่นกัน

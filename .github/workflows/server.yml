@@ -1,0 +1,91 @@
+# Tests everything, and builds the server program for each system.
+# A tag such as v0.1.0 also puts the programs on the Releases page, where
+# `npx svelte-isr start` downloads them.
+name: server
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths: [src/**, js/**, tests/**, backends/**, Cargo.*, package.json, .github/workflows/server.yml]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: server-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          cache: false
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: cargo test --features server
+      - run: cargo build --features server
+      - run: npm ci && npm run build
+        working-directory: backends/web
+      - run: pip install -r backends/python/requirements.txt
+      - run: cargo build --manifest-path backends/rust/Cargo.toml
+      - run: node test.js && node test.js --dev
+        working-directory: backends
+        env:
+          SVELTE_ISR_BIN: ${{ github.workspace }}/target/debug/svelte-isr
+
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # an old Ubuntu, because a program needs at least the libc it was built with
+          - { on: ubuntu-22.04, name: linux-x64 }
+          - { on: ubuntu-22.04-arm, name: linux-arm64 }
+          - { on: macos-15, name: darwin-arm64 }
+          - { on: macos-15-intel, name: darwin-x64 }
+          - { on: windows-latest, name: win32-x64.exe }
+    runs-on: ${{ matrix.on }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo test --release --features server --test server --test isr_layer
+      - run: cargo build --release --locked --features server --bin svelte-isr
+      - run: |
+          file=target/release/svelte-isr
+          if [ -f $file.exe ]; then file=$file.exe; fi
+          gzip -9 -c $file > svelte-isr-${{ matrix.name }}.gz
+          ls -l svelte-isr-*.gz
+      - uses: actions/upload-artifact@v7
+        with:
+          name: svelte-isr-${{ matrix.name }}
+          path: svelte-isr-*.gz
+          archive: false
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: programs
+          merge-multiple: true
+      - run: |
+          version=${GITHUB_REF_NAME#v}
+          test "$version" = "$(jq -r .version package.json)"
+          grep -qx "version = \"$version\"" Cargo.toml
+          find programs -name '*.gz' -exec mv {} . \;
+          sha256sum svelte-isr-*.gz > checksums.txt
+          gh release create "$GITHUB_REF_NAME" svelte-isr-*.gz checksums.txt --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

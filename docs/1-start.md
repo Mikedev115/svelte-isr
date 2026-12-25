@@ -1,50 +1,41 @@
 ---
 title: เริ่มต้นใช้งาน
-summary: จากโฟลเดอร์เปล่าถึงหน้าเว็บที่เปิดได้
+summary: หน้าบ้านเป็น Svelte หลังบ้านเป็นภาษาอะไรก็ได้
 ---
 
-เราจะสร้างเว็บที่มีหน้าเดียวก่อน ใช้ไฟล์ 6 ไฟล์ แล้วค่อยเติมรูป วิดีโอ และหน้าอื่นทีหลัง
-
-## ต้องมีอะไรบ้าง
-
-- [Rust](https://rustup.rs) รุ่น 1.92 ขึ้นไป
-- [Node.js](https://nodejs.org) รุ่น 22 ขึ้นไป ใช้ตอน build เท่านั้น เซิร์ฟเวอร์จริงไม่ต้องลง
-- `ffmpeg` ถ้าจะใช้วิดีโอ (`apt install ffmpeg` หรือ `brew install ffmpeg`)
-
-## สร้างไฟล์
-
-โฟลเดอร์จะหน้าตาแบบนี้
+`svelte-isr` ดูแลหน้าบ้านทั้งหมด หลังบ้านทำแค่ตอบ JSON จึงใช้ Go, Python, Rust, PHP หรือภาษาไหนก็ได้ และ**ไม่ต้องลงอะไรของเราในหลังบ้าน**
 
 ```text
-my-shop/
-├─ Cargo.toml          ส่วนของ Rust
-├─ src/main.rs         เซิร์ฟเวอร์
-├─ package.json        ส่วนของ Svelte
-├─ vite.config.js
-├─ .npmrc
-└─ web/pages/
-   └─ Home.svelte      หน้าเว็บ
+ผู้ใช้ ──▶ svelte-isr :3000 ──▶ หลังบ้านของคุณ :8080
+           หน้าเว็บ รูป ISR        ข้อมูล login จ่ายเงิน
 ```
 
-```toml title="Cargo.toml"
-[package]
-name = "my-shop"
-version = "0.1.0"
-edition = "2024"
+## ข้อตกลงมีข้อเดียว
 
-[dependencies]
-axum = "0.8"
-serde_json = "1"
-svelte-isr = { git = "https://github.com/Mikedev115/svelte-isr" }
-tokio = { version = "1", features = ["full"] }
+หลังบ้านตอบ JSON แล้วบอกชื่อหน้าใน header
+
+```http
+HTTP/1.1 200 OK
+Content-Type: application/json
+X-Svelte-Page: Home
+
+{ "products": [{ "id": 1, "name": "กาแฟ", "price": 60 }] }
 ```
+
+`svelte-isr` เห็นแล้วเรนเดอร์ `web/pages/Home.svelte` ด้วยข้อมูลนั้น ถ้าไม่มี header นี้ คำตอบถูกส่งต่อไปตามเดิม ทั้ง API, redirect, cookie, ไฟล์ดาวน์โหลด และ WebSocket
+
+## หน้าบ้าน
+
+ต้องมี [Node.js](https://nodejs.org) 22 ขึ้นไป สร้างโฟลเดอร์แล้วใส่ 4 ไฟล์นี้
 
 ```json title="package.json"
 {
 	"private": true,
 	"type": "module",
 	"scripts": {
-		"build": "vite build --mode client && vite build --mode server"
+		"dev": "svelte-isr dev",
+		"build": "svelte-isr build",
+		"start": "svelte-isr start"
 	},
 	"devDependencies": {
 		"@sveltejs/vite-plugin-svelte": "^7.4.0",
@@ -62,7 +53,10 @@ install-links=true
 ```js title="vite.config.js"
 import { svelteIsr } from 'svelte-isr/vite';
 
-export default svelteIsr();
+export default svelteIsr({
+	backend: 'http://127.0.0.1:8080',
+	cache: ['/'] // หน้าที่ทุกคนเห็นเหมือนกัน เก็บไว้แจกได้
+});
 ```
 
 ```svelte title="web/pages/Home.svelte"
@@ -84,55 +78,111 @@ export default svelteIsr();
 {/each}
 ```
 
-```rust title="src/main.rs"
-use axum::{Router, extract::State, response::IntoResponse, routing::get};
-use serde_json::json;
-use svelte_isr::{Isr, IsrLayer, Web};
+## หลังบ้าน
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let web = Web::load("dist")?;
-    let isr = Isr::default();
+เลือกภาษาที่ถนัด ทุกตัวข้างล่างทำงานเหมือนกัน
 
-    let router = Router::new()
-        .route("/", get(home))
-        .route_layer(IsrLayer::new(isr))
-        .nest_service("/assets", web.assets())
-        .with_state(web);
+### Go
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:3000").await?;
-    println!("เปิด http://{}", listener.local_addr()?);
-    Ok(axum::serve(listener, router).await?)
+```go title="backend/main.go"
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+)
+
+func page(w http.ResponseWriter, name string, props any) {
+	w.Header().Set("X-Svelte-Page", name)
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(props)
 }
 
-async fn home(State(web): State<Web>) -> impl IntoResponse {
-    // ของจริงตรงนี้คือการถามฐานข้อมูล
-    let products = json!([
-        { "id": 1, "name": "กาแฟ", "price": 60 },
-        { "id": 2, "name": "ชาไทย", "price": 45 },
-    ]);
-    web.page("Home", &json!({ "products": products })).await.tag("products")
+func main() {
+	http.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+		products := []map[string]any{
+			{"id": 1, "name": "กาแฟ", "price": 60},
+			{"id": 2, "name": "ชาไทย", "price": 45},
+		}
+		page(w, "Home", map[string]any{"products": products})
+	})
+	http.ListenAndServe("127.0.0.1:8080", nil)
 }
 ```
+
+เปิดด้วย `go run backend/main.go`
+
+### Python
+
+```python title="backend/main.py"
+from fastapi import FastAPI
+from fastapi.responses import JSONResponse
+
+app = FastAPI()
+
+
+def page(name, **props):
+    return JSONResponse(props, headers={"x-svelte-page": name})
+
+
+@app.get("/")
+def home():
+    products = [
+        {"id": 1, "name": "กาแฟ", "price": 60},
+        {"id": 2, "name": "ชาไทย", "price": 45},
+    ]
+    return page("Home", products=products)
+```
+
+เปิดด้วย `pip install fastapi uvicorn` แล้ว `uvicorn main:app --app-dir backend --port 8080` ส่วน Flask กับ Django ใช้วิธีเดียวกัน คือตอบ JSON พร้อม header
+
+### Rust
+
+```rust title="backend/src/main.rs"
+use axum::{Json, Router, response::IntoResponse, routing::get};
+use serde_json::{Value, json};
+
+fn page(name: &'static str, props: Value) -> impl IntoResponse {
+    ([("x-svelte-page", name)], Json(props))
+}
+
+#[tokio::main]
+async fn main() -> std::io::Result<()> {
+    let home = async || {
+        let products = json!([
+            { "id": 1, "name": "กาแฟ", "price": 60 },
+            { "id": 2, "name": "ชาไทย", "price": 45 },
+        ]);
+        page("Home", json!({ "products": products }))
+    };
+    let router = Router::new().route("/", get(home));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:8080").await?;
+    axum::serve(listener, router).await
+}
+```
+
+ใช้ `axum`, `serde_json` และ `tokio` เปิดด้วย `cargo run` ใครอยากรวมเป็นโปรแกรมเดียว ดู[ฝังใน Rust โดยตรง](9-rust.md)
 
 ## เปิดเว็บ
 
+เปิดหลังบ้านทิ้งไว้ แล้วเปิดอีกหน้าต่างหนึ่ง
+
 ```sh
 npm install
-npm run build
-cargo run
+npm run dev
 ```
 
-เปิด `http://127.0.0.1:3000` แล้วลองกดปุ่ม ครั้งแรก Rust จะ compile นาน 1–3 นาที ครั้งต่อไปไม่กี่วินาที
+เข้า `http://localhost:3000` ลองแก้ `Home.svelte` แล้วบันทึก หน้าเว็บเปลี่ยนตามทันที
 
-## เกิดอะไรขึ้นบ้าง
+## แบบใช้งานจริง
 
-1. มีคนเปิดหน้าเว็บ `IsrLayer` ดูว่ามีหน้านี้เก็บไว้หรือยัง
-2. ยังไม่มี จึงเรียก `home` ซึ่งดึงข้อมูลแล้วสั่ง `web.page("Home", ...)`
-3. Svelte เรนเดอร์ `Home.svelte` เป็น HTML ในโปรแกรม Rust เลย ไม่ต้องเปิด Node
-4. ผู้ใช้เห็นหน้าทันที แล้ว JavaScript ตัวเล็กทำให้ปุ่มกดได้
-5. คนถัดไปได้หน้าที่เก็บไว้ ไม่ต้องรอฐานข้อมูล
+```sh
+npm run build
+npm start
+```
 
-## ตอนแก้โค้ด
+ครั้งแรก `npm start` จะดาวน์โหลดโปรแกรมเซิร์ฟเวอร์ให้ตรงกับเครื่องคุณ โปรแกรมนี้เขียนด้วย Rust แต่คุณไม่ต้องลง Rust [ขึ้นเซิร์ฟเวอร์จริง](6-deploy.md)ไม่ต้องลง Node ด้วย
 
-แก้ไฟล์ `.svelte` แล้วรัน `npm run build` กับ `cargo run` ใหม่ ยังไม่มีโหมดที่หน้าเว็บอัปเดตเองตอนบันทึกไฟล์
+## ตัวอย่างที่ครบกว่านี้
+
+[ร้านเดียวกันด้วย Go, Python และ Rust](https://github.com/Mikedev115/svelte-isr/tree/main/backends) มี login แก้ราคา และอัปโหลดรูป ใช้หน้าบ้านชุดเดียวกันทุกไฟล์ และผ่านเทสต์ชุดเดียวกัน

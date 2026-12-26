@@ -1,5 +1,9 @@
 // Runs the three shops one after another and measures what visitors and the
 // server would notice. Needs wrk and Playwright. See README.md.
+//
+// `node run.js [ours next kit]`. With ROUNDS=7 all of it is done seven times, in
+// another order each time, and the median counts: whatever else the computer does
+// then hits every shop.
 import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
@@ -16,24 +20,39 @@ const shops = {
 	SvelteKit: { port: 4003, dir: 'kit', start: ['node', 'build'], env: { PORT: '4003', ORIGIN: 'http://127.0.0.1:4003' } }
 };
 const only = process.argv.slice(2);
+const rounds = Number(process.env.ROUNDS ?? 1);
 const db = (path) => fetch(`http://127.0.0.1:4000${path}`).then((answer) => answer.json());
 const median = (list) => list.toSorted((a, b) => a - b)[Math.floor(list.length / 2)];
 
 const database = spawn('node', ['db.js'], { stdio: 'inherit' });
 const results = fs.existsSync('results.json') ? JSON.parse(fs.readFileSync('results.json')) : {};
 await sleep(500);
-for (const [name, shop] of Object.entries(shops)) {
-	if (only.length && !only.includes(shop.dir)) continue;
+const chosen = Object.entries(shops).filter(([, shop]) => !only.length || only.includes(shop.dir));
+const measured = {};
+for (let round = 0; round < rounds; round++) for (const [name, shop] of turn(chosen, round)) {
 	const server = spawn(shop.start[0], shop.start.slice(1), { cwd: shop.dir, stdio: 'ignore', env: { ...process.env, NODE_ENV: 'production', ...shop.env } });
 	try {
-		results[name] = await measure(`http://127.0.0.1:${shop.port}`, server.pid);
-		console.log(name, results[name]);
+		const result = await measure(`http://127.0.0.1:${shop.port}`, server.pid);
+		console.log(`round ${round + 1} of ${rounds}`, name, JSON.stringify(result));
+		(measured[name] ??= []).push(result);
 	} finally {
 		server.kill();
 	}
 }
+for (const [name, list] of Object.entries(measured)) {
+	const keys = Object.keys(list[0]);
+	results[name] = Object.fromEntries(keys.map((key) => [key, median(list.map((result) => result[key]))]));
+}
+console.table(results);
 fs.writeFileSync('results.json', JSON.stringify(results, null, '\t') + '\n');
 database.kill();
+
+/** Starts with another shop in each round, and goes the other way every second time. */
+function turn(list, round) {
+	const start = round % list.length;
+	const turned = [...list.slice(start), ...list.slice(0, start)];
+	return round % 2 ? turned.reverse() : turned;
+}
 
 async function visit(url) {
 	const start = performance.now();

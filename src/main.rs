@@ -7,6 +7,7 @@
 use std::{
     collections::{HashMap, HashSet},
     env, fs,
+    hash::{DefaultHasher, Hash, Hasher},
     io::Write,
     net::SocketAddr,
     path::{Path as FilePath, PathBuf},
@@ -20,7 +21,7 @@ use axum::{
     handler::Handler,
     http::{
         HeaderMap, HeaderName, HeaderValue, StatusCode, Uri,
-        header::{self, AUTHORIZATION, CACHE_CONTROL, CONNECTION, HOST, UPGRADE},
+        header::{self, AUTHORIZATION, CACHE_CONTROL, CONNECTION, CONTENT_LANGUAGE, HOST, UPGRADE},
     },
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -34,7 +35,7 @@ use hyper_util::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use svelte_isr::{Isr, IsrLayer, Media, Web, media};
+use svelte_isr::{Isr, IsrLayer, Media, Web, isr, media, web};
 use tokio::net::TcpListener;
 use tower_http::{compression::CompressionLayer, services::ServeDir};
 use tower_layer::Layer;
@@ -50,13 +51,14 @@ const MAX_PROPS: usize = 8 * 1024 * 1024;
 
 /// What `svelteIsr({ ... })` in vite.config.js says.
 #[derive(Default, Deserialize)]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 struct Settings {
     backend: String,
     cache: Vec<String>,
     query: Vec<String>,
     headers: Vec<String>,
     media: Option<PathBuf>,
+    cache_dir: Option<PathBuf>,
 }
 
 #[derive(Clone)]
@@ -92,13 +94,25 @@ async fn main() -> Result<(), Error> {
 
 async fn run() -> Result<(), Error> {
     let dist = PathBuf::from(env::args_os().nth(1).unwrap_or_else(|| "dist".into()));
-    let isr = Isr::default();
-    let var = |name| env::var(name).ok().filter(|value| !value.is_empty());
+    let var = |name: &str| env::var(name).ok().filter(|value| !value.is_empty());
     let token = var("SVELTE_ISR_TOKEN");
+    // first, so that a second one stops here, and not in the files of the other
+    let address = var("ADDRESS").unwrap_or_else(|| "127.0.0.1:3000".into());
+    let listener =
+        TcpListener::bind(&address).await.map_err(|error| format!("{address}: {error}"))?;
 
     // `svelte-isr dev` renders in Vite and needs only the media part from here
     let media_only = var("SVELTE_ISR_MEDIA_ONLY").is_some();
     let settings = if media_only { Settings::default() } else { read_settings(&dist)? };
+    let backend = var("BACKEND").unwrap_or_else(|| settings.backend.clone());
+    let isr = match var("CACHE_DIR").map(PathBuf::from).or(settings.cache_dir.clone()) {
+        Some(dir) if !media_only => {
+            let version = version(&dist, &backend);
+            Isr::with_dir(isr::Config::default(), &dir, &version)
+                .map_err(|error| format!("cacheDir {}: {error}", dir.display()))?
+        }
+        _ => Isr::default(),
+    };
     let media = match var("MEDIA_DIR").map(PathBuf::from).or(settings.media.clone()) {
         Some(dir) => {
             let pages = isr.clone();
@@ -110,8 +124,18 @@ async fn run() -> Result<(), Error> {
 
     let mut router = Router::new();
     if !media_only {
-        let backend = var("BACKEND").unwrap_or_else(|| settings.backend.clone());
-        router = pages(&dist, &settings, &backend, isr.clone(), media.clone())?;
+        let mut config = web::Config::default();
+        if let Some(engines) = var("ENGINES") {
+            let wrong = |_| format!("ENGINES {engines}: write a number, such as 2");
+            config.engines = engines.parse().map_err(wrong)?;
+        }
+        if let Some(seconds) = var("RENDER_TIMEOUT") {
+            let time = seconds.parse().ok().and_then(|time| Duration::try_from_secs_f64(time).ok());
+            config.render_timeout =
+                time.ok_or_else(|| format!("RENDER_TIMEOUT {seconds}: write seconds, such as 10"))?;
+        }
+        let web = Web::with_config(&dist, config)?;
+        router = pages(&dist, &settings, &backend, web, isr.clone(), media.clone())?;
         say(format_args!("backend  {backend}"));
     }
     if let Some(media) = &media {
@@ -119,9 +143,6 @@ async fn run() -> Result<(), Error> {
     }
     let router = router.nest("/_isr", control(Control { token, isr, media }));
 
-    let address = var("ADDRESS").unwrap_or_else(|| "127.0.0.1:3000".into());
-    let listener =
-        TcpListener::bind(&address).await.map_err(|error| format!("{address}: {error}"))?;
     say(format_args!("open     http://{}", listener.local_addr()?));
     // send small files at once instead of waiting up to 40 ms for more data
     let listener = listener.tap_io(|connection| {
@@ -144,10 +165,21 @@ fn read_settings(dist: &FilePath) -> Result<Settings, Error> {
     Ok(serde_json::from_str(&json)?)
 }
 
+/// Changes with everything that the program makes pages from, but for the data.
+fn version(dist: &FilePath, backend: &str) -> String {
+    let mut hash = DefaultHasher::new();
+    (env!("CARGO_PKG_VERSION"), backend).hash(&mut hash);
+    for file in ["server/server.js", "server/template.html", "client/.vite/manifest.json"] {
+        fs::read(dist.join(file)).ok().hash(&mut hash);
+    }
+    format!("{:016x}", hash.finish())
+}
+
 fn pages(
     dist: &FilePath,
     settings: &Settings,
     backend: &str,
+    web: Web,
     isr: Isr,
     media: Option<Media>,
 ) -> Result<Router, Error> {
@@ -167,7 +199,6 @@ fn pages(
         .pool_timer(TokioTimer::new())
         .build(connector);
 
-    let web = Web::load(dist)?;
     let app = App { backend, client, web: web.clone(), isr: isr.clone(), media };
 
     let names = settings.headers.iter().map(|name| name.parse());
@@ -221,7 +252,13 @@ async fn public(State(public): State<PublicFiles>, request: Request, next: Next)
         return next.run(request).await;
     }
     match public.files.clone().try_call(request).await {
-        Ok(response) => response.map(Body::new).into_response(),
+        Ok(response) => {
+            let mut response = response.map(Body::new);
+            // without this, browsers guess how long an old one is good enough
+            let cache = HeaderValue::from_static("public, max-age=0, must-revalidate");
+            response.headers_mut().insert(CACHE_CONTROL, cache);
+            response
+        }
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
@@ -402,6 +439,10 @@ impl App {
         let mut assets = HashMap::new();
         self.find_media(&mut props, &mut assets).await;
         let mut page = self.web.page(&name, &props).await.status(parts.status);
+        if let Some(lang) = parts.headers.get(CONTENT_LANGUAGE).and_then(|lang| lang.to_str().ok())
+        {
+            page = page.lang(lang);
+        }
         for tag in assets.into_values().flatten() {
             page = page.tag(tag);
         }

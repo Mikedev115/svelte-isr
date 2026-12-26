@@ -35,6 +35,7 @@ When the data changes, answer `X-Isr-Expire: products` and every page that uses 
 
 - **`svelte-isr dev`** saves a file and the page changes at once.
 - **ISR** a hundred people arrive at once, the backend is asked once, and the page still opens when the backend is down.
+- **Long pages stay fast** mark the parts people click with `?island`: the browser gets scripts for those only, and `<Long>` lays out what is near the screen.
 - **CSS/JS** split per page, small CSS inlined, compressed at build time.
 - **Images and video** HEIC, PNG, TIFF and more become WebP at several sizes; video becomes MP4 with ffmpeg.
 - **Everything else passes through** APIs, forms, cookies, redirects, WebSocket.
@@ -55,14 +56,28 @@ A shop with 12 products on one page, on a 4-core machine. [How it was measured a
 
 SvelteKit has no built-in ISR when it runs on your own server, so it renders every time.
 
+This table is from version 0.1 and has not been measured again. Version 0.2 is about long pages.
+
+The same documentation as one long page of 900 sections, on a busy Windows desktop, median of 7 rounds:
+
+| | svelte-isr 0.2 | Next.js 16 | SvelteKit 3 |
+|---|---|---|---|
+| Text on screen (slow mobile) | **420 ms** | 1,216 ms | 1,816 ms |
+| Button ready | **1,485 ms** | 5,672 ms | 4,447 ms |
+| Button ready, when the others get `content-visibility` by hand | **1,485 ms** | 4,534 ms | 2,595 ms |
+| Whole page | **181 KB** | 557 KB | 243 KB |
+| JavaScript memory | **1.9 MB** | 8.9 MB | 22.2 MB |
+
 ## Know before you use it
 
-- Version 0.1 has not yet run a large production site.
-- Run only one `svelte-isr`; the pages it keeps are held in memory. The backend can have as many instances as you like.
+- Version 0.2 has not yet run a large production site.
+- Run only one `svelte-isr`; the pages it keeps are held in memory, with an optional copy on disk for restarts (`cacheDir`). The backend can have as many instances as you like.
 - Only pages that look the same to everyone can be kept; the backend does not receive cookies on those pages.
 - `await` does not work in components: fetch in the backend and pass the data in.
 - Pages navigate with normal full loads, not as a single-page app (SPA).
-- A component that loops forever hangs one renderer until the program restarts.
+- A component that loops forever is stopped after 10 seconds, and that page is a 500. Others are not affected.
+- In a page with islands, everything outside them is plain HTML: `onclick` and `$effect` do nothing there.
+- On the server, `Intl` covers numbers, dates and plurals. `RelativeTimeFormat` and `ListFormat` do not work there.
 
 ## In this repository
 
@@ -77,7 +92,7 @@ SvelteKit has no built-in ISR when it runs on your own server, so it renders eve
 
 Test with `cargo test --features server` (needs ffmpeg).
 
-**Making a release:** change the version in both `package.json` and `Cargo.toml`, run `cargo check` to update `Cargo.lock`, and push to `main`. When the tests pass on every system, GitHub makes the tag and release.
+**Making a release:** change the version in both `package.json` and `Cargo.toml` and in the link in `docs/1-start.md`, write it down in [CHANGELOG.md](CHANGELOG.md), run `cargo check` to update `Cargo.lock`, and push to `main`. When the tests pass on every system, GitHub makes the tag and release.
 
 ## License
 

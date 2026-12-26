@@ -189,3 +189,25 @@ async fn tags_and_paths_invalidate() {
     isr.revalidate_tag("products");
     assert_eq!(status("/p/8").await, "STALE");
 }
+
+#[tokio::test]
+async fn one_path_is_one_page_however_it_is_written() {
+    let isr = Isr::default();
+    let (app, count) = app(isr.clone());
+    for uri in ["/p/caf%2C-1?page=a%20b", "/p/%63af%2c%2D1?%70age=%61%20b"] {
+        let (_, _, body) = send(&app, Request::get(uri)).await;
+        assert_eq!(body, r#"id=caf,-1 query=Some("page=a%20b") headers=[]"#);
+    }
+    assert_eq!(count.load(SeqCst), 1);
+    isr.expire_path("/p/caf%2C-1");
+    send(&app, Request::get("/p/%63af%2C-1?page=a%20b")).await;
+    assert_eq!(count.load(SeqCst), 2, "expired under each name");
+
+    // these do mean something else, or nothing
+    for uri in ["/p/a%2Fb", "/p/%2e%2e", "/p/a%25b", "/p/a?page=%26"] {
+        send(&app, Request::get(uri)).await;
+    }
+    assert_eq!(count.load(SeqCst), 6);
+    assert!(send(&app, Request::get("/p/a%2fb")).await.2.starts_with("id=a/b "));
+    assert_eq!(count.load(SeqCst), 6);
+}

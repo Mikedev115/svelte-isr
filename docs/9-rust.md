@@ -132,8 +132,9 @@ svelte-isr = { git = "https://github.com/Mikedev115/svelte-isr", default-feature
 
 | ฟังก์ชัน | ทำอะไร |
 |---|---|
-| `Web::load("dist")` | เปิดตัวเรนเดอร์หนึ่งตัวต่อคอร์ |
+| `Web::load("dist")` | เปิดตัวเรนเดอร์ มากสุดหนึ่งตัวต่อคอร์ |
 | `Web::with_engines("dist", 2)` | กำหนดจำนวนตัวเรนเดอร์เอง |
+| `Web::with_config("dist", web::Config { .. })` | กำหนด `engines` และ `render_timeout` (10 วินาที) |
 | `.template(html)` | เปลี่ยน HTML รอบหน้า |
 | `.assets()` | เสิร์ฟไฟล์ CSS และ JavaScript |
 | `.page(name, &props).await` | เรนเดอร์หน้า ถ้าพังจะบันทึก log และตอบ 500 |
@@ -146,6 +147,7 @@ svelte-isr = { git = "https://github.com/Mikedev115/svelte-isr", default-feature
 | `.revalidate(60)` | สดใหม่กี่วินาที `0` คือไม่เก็บ |
 | `.on_demand()` | อยู่จนกว่าจะสั่ง |
 | `.status(code)` | เปลี่ยนรหัสตอบกลับ |
+| `.lang("en")` | เปลี่ยน `<html lang>` ของหน้านี้ |
 
 ## isr::Config
 
@@ -162,9 +164,15 @@ let isr = Isr::new(isr::Config {
 | `max_stale` | 1 วัน | เก่าเกินนี้แล้วให้คนรอหน้าใหม่ `None` คือไม่จำกัด |
 | `retry_after_error` | 5 วินาที | พักก่อนลองใหม่เมื่อเรนเดอร์พัง |
 | `render_timeout` | 30 วินาที | เรนเดอร์นานเกินนี้นับว่าพัง |
-| `max_bytes` | 64 MiB | แรมสำหรับเก็บหน้า |
+| `max_bytes` | 64 MiB | แรมสำหรับเก็บหน้า หน้า 404 ได้เพิ่มอีก 1 ใน 16 |
 | `max_background_renders` | 8 | สร้างหน้าใหม่เบื้องหลังพร้อมกันกี่หน้า |
 | `compress` | `true` | บีบอัดหน้าไว้ครั้งเดียวตอนเรนเดอร์ |
+
+เก็บสำรองในดิสก์ไว้ใช้ตอนเปิดใหม่แล้วเรนเดอร์ไม่ได้ เปลี่ยน `version` ทุกครั้งที่หน้าเว็บเปลี่ยน
+
+```rust
+let isr = Isr::with_dir(isr::Config::default(), "cache", env!("CARGO_PKG_VERSION"))?;
+```
 
 ## IsrLayer
 

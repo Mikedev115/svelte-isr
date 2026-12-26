@@ -2,7 +2,9 @@ use std::{
     collections::HashMap,
     fmt,
     future::Future,
+    io,
     panic::AssertUnwindSafe,
+    path::Path,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -16,7 +18,8 @@ use tokio::{
 };
 
 use super::{
-    compress::Compressed,
+    compress::{Body, is_text},
+    disk::Disk,
     tags::{Kind, Tags},
 };
 
@@ -39,13 +42,16 @@ pub struct Config {
     pub retry_after_error: Duration,
     /// A render that takes longer counts as failed. Default 30 s.
     pub render_timeout: Duration,
-    /// Memory limit for cached pages. Default 64 MiB.
+    /// Memory limit for cached pages. Answers such as 404 get another sixteenth
+    /// of it, so that nobody can push out the pages by asking for nonsense.
+    /// Default 64 MiB.
     pub max_bytes: u64,
     /// How many background refreshes run at once, so that invalidating a popular
     /// tag does not flood the database. Default 8.
     pub max_background_renders: usize,
     /// Compress each page once, when it is rendered, instead of for every
-    /// visitor. Default true.
+    /// visitor. One that is asked for again is compressed harder in the
+    /// background. Default true.
     pub compress: bool,
 }
 
@@ -117,6 +123,23 @@ impl Page {
     }
 }
 
+/// A page in the cache.
+#[derive(Clone, Debug)]
+pub struct Kept {
+    pub status: StatusCode,
+    pub headers: HeaderMap,
+    pub revalidate: Revalidate,
+    pub tags: Vec<String>,
+    pub(super) body: Arc<Body>,
+}
+
+impl Kept {
+    /// The body as it was rendered. Compressed pages are unpacked for this.
+    pub fn body(&self) -> Bytes {
+        self.body.to_plain()
+    }
+}
+
 /// Why there is no page to serve: rendering failed and no old page exists.
 #[derive(Clone, Debug)]
 pub enum RenderError {
@@ -162,32 +185,32 @@ impl Status {
 
 #[derive(Clone, Debug)]
 pub struct Served {
-    pub page: Arc<Page>,
+    pub page: Arc<Kept>,
     pub etag: HeaderValue,
     pub status: Status,
-    pub(super) compressed: Arc<Compressed>,
 }
 
 #[derive(Clone)]
-struct Entry {
-    page: Arc<Page>,
-    compressed: Arc<Compressed>,
-    etag: HeaderValue,
+pub(super) struct Entry {
+    pub page: Arc<Kept>,
+    pub etag: HeaderValue,
     /// `Tags::now()` when the render started, before it read any data.
-    started: u64,
+    pub started: u64,
     created: Instant,
     /// Set after a failed refresh.
     retry_at: Option<Instant>,
+    /// From an earlier run of the program. Nobody knows what changed since, so
+    /// it is only for when rendering fails.
+    restored: bool,
 }
 
 impl Entry {
+    pub fn restored(page: Arc<Kept>, etag: HeaderValue, started: u64) -> Self {
+        Self { page, etag, started, created: Instant::now(), retry_at: None, restored: true }
+    }
+
     fn serve(&self, status: Status) -> Served {
-        Served {
-            page: self.page.clone(),
-            etag: self.etag.clone(),
-            status,
-            compressed: self.compressed.clone(),
-        }
+        Served { page: self.page.clone(), etag: self.etag.clone(), status }
     }
 }
 
@@ -212,11 +235,41 @@ struct Flight {
 
 struct Inner {
     config: Config,
-    pages: moka::sync::Cache<String, Entry>,
+    pages: Pages,
+    /// Pages that say there is no such page. Nobody can limit how many there are.
+    missing: Pages,
     tags: Tags,
+    disk: Option<Arc<Disk>>,
     /// Renders in progress, at most one per key.
     flights: Mutex<HashMap<String, Flight>>,
     background: Arc<Semaphore>,
+    /// One page at a time is compressed harder, so that visitors keep the CPU.
+    compressing: Arc<Semaphore>,
+}
+
+type Pages = moka::sync::Cache<String, Entry>;
+
+fn pages(max_bytes: u64, disk: Option<Arc<Disk>>) -> Pages {
+    let pages = moka::sync::Cache::builder().max_capacity(max_bytes).weigher(
+        |key: &String, entry: &Entry| {
+            let headers: usize =
+                entry.page.headers.iter().map(|(k, v)| k.as_str().len() + v.len() + 64).sum();
+            let tags: usize = entry.page.tags.iter().map(|t| t.len() + 24).sum();
+            // the last is about what the maps around it take
+            let size = key.len() + entry.page.body.weight() + headers + tags + 1024;
+            size.try_into().unwrap_or(u32::MAX)
+        },
+    );
+    match disk {
+        Some(disk) => pages
+            .eviction_listener(move |key, _, cause| {
+                if cause == moka::notification::RemovalCause::Size {
+                    disk.remove(&key);
+                }
+            })
+            .build(),
+        None => pages.build(),
+    }
 }
 
 /// The page cache. Clones share the same pages.
@@ -231,27 +284,35 @@ impl Default for Isr {
 
 impl Isr {
     pub fn new(config: Config) -> Self {
-        let pages = moka::sync::Cache::builder()
-            .max_capacity(config.max_bytes)
-            .weigher(|key: &String, entry: &Entry| {
-                let headers: usize =
-                    entry.page.headers.iter().map(|(k, v)| k.as_str().len() + v.len() + 64).sum();
-                let tags: usize = entry.page.tags.iter().map(|t| t.len() + 24).sum();
-                let size = key.len()
-                    + entry.page.body.len()
-                    + entry.compressed.len()
-                    + headers
-                    + tags
-                    + 512;
-                size.try_into().unwrap_or(u32::MAX)
-            })
-            .build();
+        Self::build(config, None, 0)
+    }
+
+    /// Like [`Isr::new`], with a copy of the pages in a folder. After a restart
+    /// every page is rendered again, but while that fails, because the database
+    /// is down for example, visitors get the copy.
+    ///
+    /// `version` stands for all that pages are made with. When it changes, the
+    /// copies are dropped, because their scripts and styles may be gone. Only one
+    /// program can use the folder at a time.
+    pub fn with_dir(config: Config, dir: impl AsRef<Path>, version: &str) -> io::Result<Self> {
+        let (disk, pages, last) = Disk::open(dir.as_ref(), version)?;
+        let isr = Self::build(config, Some(Arc::new(disk)), last);
+        for (key, entry) in pages {
+            isr.0.pages.insert(key, entry);
+        }
+        Ok(isr)
+    }
+
+    fn build(config: Config, disk: Option<Arc<Disk>>, seq: u64) -> Self {
         Self(Arc::new(Inner {
             background: Arc::new(Semaphore::new(config.max_background_renders.max(1))),
-            tags: Tags::new(MAX_TAGS),
+            compressing: Arc::new(Semaphore::new(1)),
+            tags: Tags::new(MAX_TAGS, seq),
             flights: Mutex::default(),
+            pages: pages(config.max_bytes, disk.clone()),
+            missing: pages(config.max_bytes / 16, None),
+            disk,
             config,
-            pages,
         }))
     }
 
@@ -265,10 +326,13 @@ impl Isr {
         F: Fn() -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<Page, BoxError>> + Send + 'static,
     {
-        if let Some(entry) = self.0.pages.get(key) {
+        if let Some(entry) = self.0.find(key) {
             let paused = entry.retry_at.is_some_and(|at| at > Instant::now());
             match self.0.freshness(key, &entry) {
-                Freshness::Fresh => return Ok(entry.serve(Status::Hit)),
+                Freshness::Fresh => {
+                    self.0.compress_later(&entry);
+                    return Ok(entry.serve(Status::Hit));
+                }
                 Freshness::Stale | Freshness::TooOld if paused => {
                     return Ok(entry.serve(Status::Stale));
                 }
@@ -300,7 +364,7 @@ impl Isr {
     /// Never serve the current pages with this tag again. The next visitor waits
     /// for a new one. For changes that must show at once: prices, removals.
     pub fn expire_tag(&self, tag: &str) {
-        self.0.tags.invalidate(tag, Kind::Expired);
+        self.0.expire(tag);
     }
 
     /// Like [`Isr::revalidate_tag`], for one path with all its query variants.
@@ -310,7 +374,7 @@ impl Isr {
 
     /// Like [`Isr::expire_tag`], for one path with all its query variants.
     pub fn expire_path(&self, path: &str) {
-        self.0.tags.invalidate(&path_tag(path), Kind::Expired);
+        self.0.expire(&path_tag(path));
     }
 
     /// `Ok` if a page was stored just now, `Err` with the render to wait for.
@@ -332,7 +396,7 @@ impl Isr {
             return Err(flight.clone());
         }
         // a render may have finished between the caller's lookup and this lock
-        if let Some(entry) = self.0.pages.get(key)
+        if let Some(entry) = self.0.find(key)
             && self.0.freshness(key, &entry) == Freshness::Fresh
         {
             return Ok(entry.serve(Status::Hit));
@@ -356,19 +420,82 @@ impl Isr {
                 None
             };
             let outcome = inner.render_and_store(&key, render).await;
+            // whoever waits may close the cache and open its folder again
+            drop(inner);
             let _ = tx.send(Some(outcome));
         });
         Err(flight)
     }
 }
 
-fn path_tag(key: &str) -> String {
+pub(super) fn path_tag(key: &str) -> String {
     // NUL cannot occur in a header, so a page cannot claim another page's path
     format!("\0{}", key.split(['?', '\0']).next().unwrap_or(key))
 }
 
 impl Inner {
-    fn marks(&self, key: &str, page: &Page) -> super::tags::Marks {
+    fn find(&self, key: &str) -> Option<Entry> {
+        self.pages.get(key).or_else(|| self.missing.get(key))
+    }
+
+    fn keep(&self, key: &str, entry: &Entry) {
+        let (to, from) = if entry.page.status.is_client_error() {
+            (&self.missing, &self.pages)
+        } else {
+            (&self.pages, &self.missing)
+        };
+        if let Some(disk) = &self.disk {
+            if entry.page.status.is_client_error() {
+                disk.remove(key);
+            } else {
+                disk.write(key, entry);
+            }
+        }
+        to.insert(key.to_owned(), entry.clone());
+        from.invalidate(key);
+    }
+
+    fn forget(&self, key: &str) {
+        self.pages.invalidate(key);
+        self.missing.invalidate(key);
+        if let Some(disk) = &self.disk {
+            disk.remove(key);
+        }
+    }
+
+    fn expire(&self, tag: &str) {
+        let seq = self.tags.invalidate(tag, Kind::Expired);
+        if let Some(disk) = &self.disk {
+            disk.expire(tag, seq);
+        }
+    }
+
+    /// Somebody asked for this page again, so a smaller body is worth the time.
+    fn compress_later(&self, entry: &Entry) {
+        if !entry.page.body.wants_best() {
+            return;
+        }
+        let (body, turn) = (entry.page.body.clone(), self.compressing.clone());
+        tokio::spawn(async move {
+            let _turn = turn.acquire_owned().await;
+            let _ = tokio::task::spawn_blocking(move || body.compress_best()).await;
+        });
+    }
+
+    /// The same content as before is not compressed again.
+    fn body(&self, page: &Page, etag: &HeaderValue, old: Option<&Entry>) -> Arc<Body> {
+        if !self.config.compress {
+            return Arc::new(Body::plain(page.body.clone()));
+        }
+        let same = old
+            .filter(|old| old.etag == *etag && (!is_text(page) || old.page.body.is_compressed()));
+        match same {
+            Some(old) => old.page.body.clone(),
+            None => Arc::new(Body::compressed(page)),
+        }
+    }
+
+    fn marks(&self, key: &str, page: &Kept) -> super::tags::Marks {
         let path = path_tag(key);
         self.tags.latest(page.tags.iter().map(String::as_str).chain([path.as_str()]))
     }
@@ -377,6 +504,9 @@ impl Inner {
         let marks = self.marks(key, &entry.page);
         if marks.expired > entry.started {
             return Freshness::Expired;
+        }
+        if entry.restored {
+            return Freshness::TooOld;
         }
         let fresh_for = match entry.page.revalidate {
             Revalidate::Default => Some(self.config.revalidate),
@@ -409,17 +539,18 @@ impl Inner {
                 Err(_elapsed) => Err(RenderError::TimedOut),
             };
 
-            let entry = result.map(|page| Entry {
-                etag: etag(&page),
-                compressed: Arc::new(if self.config.compress {
-                    Compressed::new(&page)
-                } else {
-                    Compressed::default()
-                }),
-                page: Arc::new(page),
-                started,
-                created: Instant::now(),
-                retry_at: None,
+            let entry = result.map(|page| {
+                let etag = etag(&page);
+                let body = self.body(&page, &etag, self.find(key).as_ref());
+                let Page { status, headers, revalidate, tags, .. } = page;
+                Entry {
+                    page: Arc::new(Kept { status, headers, revalidate, tags, body }),
+                    etag,
+                    started,
+                    created: Instant::now(),
+                    retry_at: None,
+                    restored: false,
+                }
             });
 
             // Hold the lock from the last check until the flight is gone. Whoever
@@ -434,16 +565,18 @@ impl Inner {
                         continue;
                     }
                     if outdated || entry.page.revalidate == Revalidate::NoStore {
-                        self.pages.invalidate(key);
+                        self.forget(key);
                     } else {
-                        self.pages.insert(key.to_owned(), entry.clone());
+                        self.keep(key, &entry);
                     }
                     Ok(entry.serve(Status::Miss))
                 }
-                Err(error) => match self.pages.get(key) {
+                Err(error) => match self.find(key) {
                     Some(mut old) if self.freshness(key, &old) != Freshness::Expired => {
                         old.retry_at = Some(Instant::now() + self.config.retry_after_error);
-                        self.pages.insert(key.to_owned(), old.clone());
+                        let missing = old.page.status.is_client_error();
+                        let pages = if missing { &self.missing } else { &self.pages };
+                        pages.insert(key.to_owned(), old.clone());
                         Ok(old.serve(Status::Stale))
                     }
                     _ => Err(error),

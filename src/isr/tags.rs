@@ -42,15 +42,16 @@ struct Inner {
 }
 
 impl Tags {
-    pub fn new(max: usize) -> Self {
-        Self { inner: RwLock::default(), max }
+    /// Counts on from `seq`, which an earlier run of the program reached.
+    pub fn new(max: usize, seq: u64) -> Self {
+        Self { inner: RwLock::new(Inner { seq, ..Default::default() }), max }
     }
 
     pub fn now(&self) -> u64 {
         self.inner.read().unwrap().seq
     }
 
-    pub fn invalidate(&self, tag: &str, kind: Kind) {
+    pub fn invalidate(&self, tag: &str, kind: Kind) -> u64 {
         let mut inner = self.inner.write().unwrap();
         inner.seq += 1;
         let seq = inner.seq;
@@ -65,6 +66,7 @@ impl Tags {
             Kind::Stale => marks.stale = seq,
             Kind::Expired => marks.expired = seq,
         }
+        seq
     }
 
     pub fn latest<'a>(&self, tags: impl Iterator<Item = &'a str>) -> Marks {
@@ -85,7 +87,7 @@ mod tests {
 
     #[test]
     fn forgetting_marks_never_hides_an_invalidation() {
-        let tags = Tags::new(2);
+        let tags = Tags::new(2, 0);
         let start = tags.now();
         for tag in ["a", "b", "c", "d"] {
             tags.invalidate(tag, Kind::Stale);

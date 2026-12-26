@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     future::Future,
     pin::Pin,
     sync::Arc,
@@ -159,10 +160,9 @@ where
 
 /// The cache key, and a request that holds nothing beyond that key.
 fn shared_request(parts: &Parts, options: &Options) -> (String, Parts) {
-    let mut pairs: Vec<&str> = parts
-        .uri
-        .query()
-        .unwrap_or_default()
+    let path = plain(parts.uri.path());
+    let query = plain(parts.uri.query().unwrap_or_default());
+    let mut pairs: Vec<&str> = query
         .split('&')
         .filter(|pair| {
             let name = pair.split('=').next().unwrap_or_default();
@@ -172,7 +172,7 @@ fn shared_request(parts: &Parts, options: &Options) -> (String, Parts) {
     // stable: `a=1&a=2` keeps its order, `b=1&a=1` equals `a=1&b=1`
     pairs.sort_by_key(|pair| pair.split('=').next());
 
-    let mut key = parts.uri.path().to_owned();
+    let mut key = path.into_owned();
     if !pairs.is_empty() {
         key.push('?');
         key.push_str(&pairs.join("&"));
@@ -194,6 +194,35 @@ fn shared_request(parts: &Parts, options: &Options) -> (String, Parts) {
         }
     }
     (key, shared)
+}
+
+/// Letters, digits, `-`, `_` and `~` mean the same as `%61` and so on. Written one
+/// way only, or a page would be kept many times and expired only once.
+fn plain(text: &str) -> Cow<'_, str> {
+    if !text.contains('%') {
+        return text.into();
+    }
+    let mut parts = text.split('%');
+    let mut result = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let code = part.get(..2).and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        match code {
+            Some(byte) if byte.is_ascii_alphanumeric() || b"-_~".contains(&byte) => {
+                result.push(byte.into());
+                result.push_str(&part[2..]);
+            }
+            Some(_) => {
+                result.push('%');
+                result.push_str(&part[..2].to_ascii_uppercase());
+                result.push_str(&part[2..]);
+            }
+            None => {
+                result.push('%');
+                result.push_str(part);
+            }
+        }
+    }
+    result.into()
 }
 
 async fn into_page<B>(response: Response<B>, max: usize) -> Result<Page, BoxError>
@@ -262,35 +291,36 @@ fn respond(
     let accepted = accepted.and_then(|value| value.to_str().ok()).unwrap_or_default();
     let mut encoding = None;
     let mut varies = false;
-    let (page, body, etag, status) = match served {
+    let (status, page_headers, body, etag, x_isr) = match served {
         Ok(served) => {
-            let mut body = served.page.body.clone();
+            let page = served.page;
             let mut etag = served.etag;
-            varies = served.compressed.len() > 0;
-            if let Some((name, smaller)) = served.compressed.pick(accepted) {
-                body = smaller.clone();
+            varies = page.body.is_compressed();
+            let mut body = None;
+            if let Some((name, smaller)) = page.body.pick(accepted) {
+                body = Some(smaller);
                 // different bytes need a different tag
                 let tag = etag.to_str().expect("made from hex").trim_matches('"');
                 etag = HeaderValue::from_str(&format!("\"{tag}-{name}\"")).expect("still valid");
                 encoding = Some(name);
             }
-            (served.page, body, Some(etag), served.status.as_str())
+            let body = body.unwrap_or_else(|| page.body());
+            (page.status, page.headers.clone(), body, Some(etag), served.status.as_str())
         }
         Err(RenderError::Response(page)) => {
-            let body = page.body.clone();
-            (page, body, None, "ERROR")
+            (page.status, page.headers.clone(), page.body.clone(), None, "ERROR")
         }
         Err(error) => {
-            let mut page = Page::html(Bytes::new());
-            page.status = match error {
+            let page = Page::html(Bytes::new());
+            let status = match error {
                 RenderError::TimedOut => StatusCode::GATEWAY_TIMEOUT,
                 _ => StatusCode::INTERNAL_SERVER_ERROR,
             };
-            (Arc::new(page), Bytes::new(), None, "ERROR")
+            (status, page.headers, page.body, None, "ERROR")
         }
     };
 
-    let unchanged = page.status == StatusCode::OK
+    let unchanged = status == StatusCode::OK
         && etag.as_ref().is_some_and(|etag| matches_etag(&parts.headers, etag));
     let length = body.len();
 
@@ -299,11 +329,11 @@ fn respond(
     } else {
         Full::new(body)
     });
-    *response.status_mut() = if unchanged { StatusCode::NOT_MODIFIED } else { page.status };
+    *response.status_mut() = if unchanged { StatusCode::NOT_MODIFIED } else { status };
 
     let headers = response.headers_mut();
-    *headers = page.headers.clone();
-    headers.insert(X_ISR, HeaderValue::from_static(status));
+    *headers = page_headers;
+    headers.insert(X_ISR, HeaderValue::from_static(x_isr));
     if let Some(encoding) = encoding {
         headers.insert(CONTENT_ENCODING, HeaderValue::from_static(encoding));
     }

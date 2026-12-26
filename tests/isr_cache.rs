@@ -75,7 +75,7 @@ async fn get(isr: &Isr, origin: &Origin) -> (Result<Served, RenderError>, Durati
 async fn ok(isr: &Isr, origin: &Origin) -> (String, Status, Duration) {
     let (served, waited) = get(isr, origin).await;
     let served = served.unwrap();
-    (String::from_utf8(served.page.body.to_vec()).unwrap(), served.status, waited)
+    (String::from_utf8(served.page.body().to_vec()).unwrap(), served.status, waited)
 }
 
 fn setup() -> (Isr, Origin) {
@@ -303,7 +303,18 @@ async fn memory_stays_within_the_limit() {
         let mut hits = 0;
         for i in range {
             let key = format!("/{i}");
-            let served = isr.get(&key, || async { Ok(Page::html(vec![b'x'; 10_000])) }).await;
+            // different in each byte, so that compressing does not make it smaller
+            let noise = move || {
+                let mut seed = u64::from(i) + 1;
+                let next = move |_| {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 7;
+                    seed ^= seed << 17;
+                    seed as u8
+                };
+                (0..10_000).map(next).collect::<Vec<u8>>()
+            };
+            let served = isr.get(&key, move || async move { Ok(Page::html(noise())) }).await;
             hits += u32::from(served.unwrap().status == Status::Hit);
         }
         hits
@@ -312,4 +323,158 @@ async fn memory_stays_within_the_limit() {
     sleep(Duration::from_millis(500)).await;
     let kept = hits(0..1000).await;
     assert!(kept <= 105, "{kept} pages of 10 kB in 1 MiB");
+}
+
+const TEXT: &str = "<p>the same sentence, written many times</p>";
+
+#[tokio::test]
+async fn text_is_kept_compressed_and_comes_back_whole() {
+    let isr = Isr::new(Config { max_bytes: 1024 * 1024, ..Config::default() });
+    let text = TEXT.repeat(1000);
+    for _ in 0..2 {
+        // 13 MB of text in 1 MiB
+        let mut kept = 0;
+        for i in 0..300 {
+            let body = text.clone();
+            let page = move || {
+                let body = body.clone();
+                async move { Ok(Page::html(body)) }
+            };
+            let served = isr.get(&format!("/{i}"), page).await.unwrap();
+            assert_eq!(served.page.body(), text.as_bytes());
+            kept += u32::from(served.status == Status::Hit);
+        }
+        assert!(kept == 0 || kept == 300, "{kept}");
+    }
+}
+
+#[tokio::test]
+async fn nonsense_does_not_push_out_pages() {
+    let isr = Isr::new(Config { max_bytes: 4 * 1024 * 1024, ..Config::default() });
+    let ask = async |key: String, status: u16| {
+        let page = move || async move {
+            let mut page = Page::html("x".repeat(500));
+            page.status = http::StatusCode::from_u16(status).unwrap();
+            Ok(page)
+        };
+        isr.get(&key, page).await.unwrap().status
+    };
+    for i in 0..500 {
+        ask(format!("/page/{i}"), 200).await;
+    }
+    for i in 0..20_000 {
+        ask(format!("/nonsense/{i}"), 404).await;
+    }
+    assert_eq!(ask("/nonsense/19999x".into(), 404).await, Status::Miss);
+    assert_eq!(ask("/nonsense/19999x".into(), 404).await, Status::Hit, "an answer is kept too");
+    for i in 0..500 {
+        assert_eq!(ask(format!("/page/{i}"), 200).await, Status::Hit, "/page/{i}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_page_that_comes_back_replaces_its_404() {
+    let (isr, origin) = setup();
+    origin.0.not_found.store(true, SeqCst);
+    assert_eq!(get(&isr, &origin).await.0.unwrap().page.status, 404);
+    for (not_found, status) in [(false, 200), (true, 404), (false, 200)] {
+        origin.0.not_found.store(not_found, SeqCst);
+        isr.expire_tag("products");
+        assert_eq!(get(&isr, &origin).await.0.unwrap().page.status, status);
+        let (again, waited) = get(&isr, &origin).await;
+        assert_eq!((again.unwrap().page.status.as_u16(), waited), (status, Duration::ZERO));
+    }
+}
+
+/// The copies on disk are written by another thread.
+async fn copies(dir: &std::path::Path, count: usize) {
+    let started = std::time::Instant::now();
+    loop {
+        let folders = std::fs::read_dir(dir).unwrap().flatten();
+        let files = folders.flat_map(|folder| std::fs::read_dir(folder.path()).unwrap().flatten());
+        let names: Vec<_> = files.map(|file| file.file_name().into_string().unwrap()).collect();
+        if names.iter().filter(|name| name.len() > 20).count() == count {
+            return;
+        }
+        assert!(started.elapsed() < Duration::from_secs(10), "{names:?}, wanted {count}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn after_a_restart_a_copy_replaces_an_error_but_not_news() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = |version| Isr::with_dir(Config::default(), dir.path(), version).unwrap();
+    let origin = Origin::default();
+    ok(&open("1"), &origin).await;
+    copies(dir.path(), 1).await;
+
+    // the data may have changed while nobody was listening
+    origin.0.data.store(1, SeqCst);
+    let isr = open("1");
+    assert_eq!(ok(&isr, &origin).await, ("data=1".into(), Status::Miss, RENDER));
+
+    origin.0.down.store(true, SeqCst);
+    drop(isr);
+    let isr = open("1");
+    assert_eq!(ok(&isr, &origin).await, ("data=1".into(), Status::Stale, RENDER));
+    assert_eq!(ok(&isr, &origin).await.2, Duration::ZERO, "and does not ask each time");
+
+    // a new version of the site has other scripts
+    drop(isr);
+    let isr = open("2");
+    assert!(get(&isr, &origin).await.0.is_err());
+    copies(dir.path(), 0).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_expired_page_does_not_come_back_after_a_restart() {
+    for by_path in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let open = || Isr::with_dir(Config::default(), dir.path(), "1").unwrap();
+        let origin = Origin::default();
+        // several runs, each of which counts on from the one before
+        for _ in 0..3 {
+            let isr = open();
+            ok(&isr, &origin).await;
+            copies(dir.path(), 1).await;
+            isr.expire_tag("something else");
+        }
+        let isr = open();
+        origin.0.down.store(true, SeqCst);
+        assert_eq!(ok(&isr, &origin).await.1, Status::Stale, "nothing is wrong with it yet");
+        if by_path {
+            isr.expire_path("/p")
+        } else {
+            isr.expire_tag("products")
+        }
+        assert!(get(&isr, &origin).await.0.is_err());
+        // as after a crash: nothing was closed
+        assert!(get(&open(), &origin).await.0.is_err(), "by path: {by_path}");
+        copies(dir.path(), 0).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_damaged_copy_is_ignored() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = || Isr::with_dir(Config::default(), dir.path(), "1").unwrap();
+    let origin = Origin::default();
+    ok(&open(), &origin).await;
+    copies(dir.path(), 1).await;
+    let folder = std::fs::read_dir(dir.path()).unwrap().next().unwrap().unwrap().path();
+    let files = std::fs::read_dir(folder).unwrap().flatten().map(|file| file.path());
+    let file = files.into_iter().find(|file| !file.ends_with("expired")).unwrap();
+    let good = std::fs::read(&file).unwrap();
+    origin.0.down.store(true, SeqCst);
+    for size in [0, 7, good.len() / 2, good.len() - 1] {
+        std::fs::write(&file, &good[..size]).unwrap();
+        assert!(get(&open(), &origin).await.0.is_err(), "{size} bytes");
+    }
+    let mut wrong = good.clone();
+    wrong[good.len() / 2] ^= 1;
+    std::fs::write(&file, wrong).unwrap();
+    assert!(get(&open(), &origin).await.0.is_err());
+    std::fs::write(&file, good).unwrap();
+    assert_eq!(ok(&open(), &origin).await.1, Status::Stale);
 }

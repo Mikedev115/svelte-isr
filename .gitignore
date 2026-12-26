@@ -13,3 +13,4 @@ node_modules/
 __pycache__/
 /backends/web/media/
 /backends/go/shop
+/bench/docs/kit/build/

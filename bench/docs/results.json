@@ -1,0 +1,102 @@
+{
+	"small": {
+		"SvelteKit": {
+			"lcpMs": 952,
+			"readyMs": 1368.7,
+			"loadMs": 961.2,
+			"blockedMs": 146,
+			"layoutMs": 347.9,
+			"htmlKB": 4.6,
+			"scriptKB": 37.1,
+			"totalKB": 42.3,
+			"heapMB": 2.1,
+			"nodes": 921
+		},
+		"Next.js": {
+			"lcpMs": 712,
+			"readyMs": 1849,
+			"loadMs": 1635.8,
+			"blockedMs": 599,
+			"layoutMs": 273.2,
+			"htmlKB": 7.3,
+			"scriptKB": 136.8,
+			"totalKB": 145.3,
+			"heapMB": 3,
+			"nodes": 678
+		},
+		"svelte-isr": {
+			"lcpMs": 324,
+			"readyMs": 582.1,
+			"loadMs": 545.4,
+			"blockedMs": 19,
+			"layoutMs": 101.3,
+			"htmlKB": 4,
+			"scriptKB": 16.1,
+			"totalKB": 20.1,
+			"heapMB": 1.5,
+			"nodes": 741
+		}
+	},
+	"large": {
+		"SvelteKit, lazy layout": {
+			"lcpMs": 780,
+			"readyMs": 2595.2,
+			"loadMs": 1611.2,
+			"blockedMs": 711,
+			"layoutMs": 303.8,
+			"htmlKB": 205.1,
+			"scriptKB": 37.1,
+			"totalKB": 242.8,
+			"heapMB": 22.2,
+			"nodes": 56829
+		},
+		"Next.js, lazy layout": {
+			"lcpMs": 636,
+			"readyMs": 4534.1,
+			"loadMs": 4609.8,
+			"blockedMs": 987,
+			"layoutMs": 481.8,
+			"htmlKB": 419,
+			"scriptKB": 136.8,
+			"totalKB": 557,
+			"heapMB": 8.9,
+			"nodes": 41492
+		},
+		"SvelteKit": {
+			"lcpMs": 1816,
+			"readyMs": 4446.9,
+			"loadMs": 3345.4,
+			"blockedMs": 1401,
+			"layoutMs": 2626.5,
+			"htmlKB": 204.9,
+			"scriptKB": 37.1,
+			"totalKB": 242.7,
+			"heapMB": 22.2,
+			"nodes": 60417
+		},
+		"Next.js": {
+			"lcpMs": 1216,
+			"readyMs": 5672.4,
+			"loadMs": 5362.4,
+			"blockedMs": 1033,
+			"layoutMs": 2792.3,
+			"htmlKB": 419,
+			"scriptKB": 136.8,
+			"totalKB": 557,
+			"heapMB": 8.9,
+			"nodes": 45080
+		},
+		"svelte-isr": {
+			"lcpMs": 420,
+			"readyMs": 1484.7,
+			"loadMs": 1429,
+			"blockedMs": 39,
+			"layoutMs": 323.3,
+			"htmlKB": 164.7,
+			"scriptKB": 16.1,
+			"totalKB": 180.7,
+			"heapMB": 1.9,
+			"nodes": 48693
+		}
+	}
+}

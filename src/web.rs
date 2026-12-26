@@ -11,23 +11,27 @@
 //! ```
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     convert::Infallible,
     fmt, fs,
     future::Future,
     path::{Path, PathBuf},
     pin::Pin,
-    sync::{Arc, Mutex, mpsc},
+    sync::Arc,
     task::{Context, Poll},
     thread,
+    time::{Duration, Instant},
 };
 
 use axum_core::response::{IntoResponse, Response};
-use deno_core::{JsRuntime, RuntimeOptions, v8};
 use http::{HeaderValue, Request, StatusCode, header};
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 use tower_http::services::ServeDir;
+
+mod engine;
+
+use engine::{Engines, Job, Rendered, UsedIsland};
 
 const TEMPLATE: &str = r#"<!doctype html>
 <html>
@@ -53,61 +57,63 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+#[derive(Clone, Debug)]
+pub struct Config {
+    /// How many pages render at once, at most. One engine starts at once, the
+    /// others when there is work for them, and they stop when there is none.
+    /// Each takes a few megabytes. Default: the number of CPU cores.
+    pub engines: usize,
+    /// A render that takes longer is stopped, and the page is a 500. Default 10 s.
+    pub render_timeout: Duration,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            engines: thread::available_parallelism().map_or(1, usize::from),
+            render_timeout: Duration::from_secs(10),
+        }
+    }
+}
+
 /// Renders pages. Clones share the JavaScript engines.
 #[derive(Clone)]
 pub struct Web {
-    jobs: mpsc::Sender<Job>,
-    /// For each page, the tags for its scripts and styles.
-    assets: Arc<HashMap<String, String>>,
+    engines: Arc<Engines>,
+    built: Arc<Built>,
     template: Arc<[String; 3]>,
     files: PathBuf,
 }
 
-struct Job {
-    page: String,
-    props: String,
-    reply: oneshot::Sender<Result<Rendered, String>>,
-}
-
-struct Rendered {
-    head: String,
-    body: String,
-}
-
 impl Web {
-    /// Loads the folder that `vite build` made, with one engine per CPU core.
+    /// Loads the folder that `vite build` made.
     pub fn load(dist: impl AsRef<Path>) -> Result<Self, Error> {
-        let engines = thread::available_parallelism().map_or(1, usize::from);
-        Self::with_engines(dist, engines)
+        Self::with_config(dist, Config::default())
     }
 
-    /// Each engine renders one page at a time and takes a few megabytes.
+    /// Like [`Web::load`], with at most so many engines.
     pub fn with_engines(dist: impl AsRef<Path>, engines: usize) -> Result<Self, Error> {
+        Self::with_config(dist, Config { engines, ..Config::default() })
+    }
+
+    pub fn with_config(dist: impl AsRef<Path>, config: Config) -> Result<Self, Error> {
         let read = |file: &str| {
             let path = dist.as_ref().join(file);
             fs::read_to_string(&path)
                 .map_err(|error| Error(format!("{}: {error}, run the Vite build", path.display())))
         };
-        let script: Arc<str> = read("server/server.js")?.into();
+        let script = read("server/server.js")?;
         let manifest = read("client/.vite/manifest.json")?;
-        let assets = page_assets(&manifest, |file| read(&format!("client/{file}")))?.into();
+        // only there when a page has `export const islands = true`
+        let styles = read("client/.vite/styles.json").unwrap_or_else(|_| "{}".into());
+        let built = Built::new(&manifest, &styles, |file| read(&format!("client/{file}")))?;
 
         // `template` in vite.config.js
         let template = fs::read_to_string(dist.as_ref().join("server/template.html")).ok();
-
-        let (jobs, queue) = mpsc::channel();
-        let queue = Arc::new(Mutex::new(queue));
-        for _ in 0..engines.max(1) {
-            let (started, start) = mpsc::channel();
-            let (script, queue) = (script.clone(), queue.clone());
-            // an engine cannot move to another thread
-            thread::spawn(move || run_engine(&script, &queue, &started));
-            start.recv().map_err(|_| Error("the JavaScript engine crashed".into()))??;
-        }
         Ok(Self {
-            jobs,
-            assets,
             template: Arc::new(split(template.as_deref().unwrap_or(TEMPLATE))?),
+            engines: Arc::new(Engines::start(script, config)?),
+            built: Arc::new(built),
             files: dist.as_ref().join("client/assets"),
         })
     }
@@ -115,7 +121,8 @@ impl Web {
     /// Serves the built scripts and styles, compressed and cached for good:
     /// `router.nest_service("/assets", web.assets())`.
     pub fn assets(&self) -> Assets {
-        Assets(ServeDir::new(&self.files).precompressed_br().precompressed_gzip())
+        let files = ServeDir::new(&self.files).precompressed_br().precompressed_gzip();
+        Assets { files, built: self.built.clone() }
     }
 
     /// Replaces the HTML around each page. It must contain `<!--head-->` and,
@@ -147,25 +154,40 @@ impl Web {
         let json = |error: serde_json::Error| Error(error.to_string());
         let (reply, result) = oneshot::channel();
         let props = serde_json::to_string(props).map_err(json)?;
-        let job = Job { page: name.to_owned(), props: props.clone(), reply };
-        let stopped = || Error("the JavaScript engines stopped".into());
-        self.jobs.send(job).map_err(|_| stopped())?;
-        let Rendered { head, body } = result.await.map_err(|_| stopped())?.map_err(Error)?;
+        self.engines.send(Job {
+            page: name.to_owned(),
+            props: props.clone(),
+            reply,
+            sent: Instant::now(),
+        });
+        let stopped = |_| Error("the JavaScript engines stopped".into());
+        let Rendered(head, body, islands) = result.await.map_err(stopped)?.map_err(Error)?;
 
+        let [start, middle, end] = &*self.template;
+        let page = self.built.pages.get(name);
+        let head_tags = page.map_or("", |page| page.head.as_str());
+        if page.is_some_and(|page| page.islands) {
+            let (preload, scripts) = self.built.wake(&islands)?;
+            return Ok(format!(
+                "{start}{head}\n{head_tags}{preload}{middle}<div id=\"app\">{body}</div>{scripts}{end}"
+            ));
+        }
+        let scripts = page.map_or("", |page| page.scripts.as_str());
         // `<` in data such as `</script>` would end the script and start another
         let data = props.replace('<', "\\u003c");
-        let [start, middle, end] = &*self.template;
-        let assets = self.assets.get(name).map_or("", String::as_str);
         Ok(format!(
-            "{start}{head}\n{assets}{middle}<div id=\"app\">{body}</div>\n\
-             <script type=\"application/json\" id=\"props\">{data}</script>{end}"
+            "{start}{head}\n{head_tags}{middle}<div id=\"app\">{body}</div>\n\
+             <script type=\"application/json\" id=\"props\">{data}</script>{scripts}{end}"
         ))
     }
 }
 
 /// Serves the scripts and styles that Vite built, see [`Web::assets`].
 #[derive(Clone)]
-pub struct Assets(ServeDir);
+pub struct Assets {
+    files: ServeDir,
+    built: Arc<Built>,
+}
 
 impl<B: Send + 'static> tower_service::Service<Request<B>> for Assets {
     type Response = Response;
@@ -177,18 +199,23 @@ impl<B: Send + 'static> tower_service::Service<Request<B>> for Assets {
     }
 
     fn call(&mut self, request: Request<B>) -> Self::Future {
-        let mut files = self.0.clone();
+        let mut files = self.files.clone();
+        let name = request.uri().path().trim_start_matches('/');
+        // a file that was in `public/assets` keeps its name when it changes
+        let cache = if self.built.files.contains(name) {
+            "public, max-age=31536000, immutable"
+        } else {
+            "public, max-age=0, must-revalidate"
+        };
         Box::pin(async move {
             let Ok(response) = files.try_call(request).await else {
                 return Ok(StatusCode::INTERNAL_SERVER_ERROR.into_response());
             };
             let mut response = response.map(axum_core::body::Body::new);
             if response.status().is_success() || response.status() == StatusCode::NOT_MODIFIED {
-                // a changed file gets another name
-                response.headers_mut().insert(
-                    header::CACHE_CONTROL,
-                    HeaderValue::from_static("public, max-age=31536000, immutable"),
-                );
+                response
+                    .headers_mut()
+                    .insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
             }
             Ok(response)
         })
@@ -234,6 +261,17 @@ impl Page {
         self
     }
 
+    /// The language of this page, for `<html lang>`, when it is not the one in the
+    /// template: `th` or `en-GB`.
+    pub fn lang(mut self, lang: &str) -> Self {
+        let valid = !lang.is_empty()
+            && lang.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-');
+        if valid && let Some(html) = with_lang(&self.html, lang) {
+            self.html = html;
+        }
+        self
+    }
+
     pub fn html(&self) -> &str {
         &self.html
     }
@@ -266,58 +304,179 @@ fn split(html: &str) -> Result<[String; 3], Error> {
     parts.ok_or_else(|| Error("the template needs <!--head--> and then <!--body-->".into()))
 }
 
-/// The tags in `<head>` that each page needs, from what Vite wrote down.
-///
+/// Sets `lang` in the `<html>` tag that the page starts with.
+fn with_lang(html: &str, lang: &str) -> Option<String> {
+    let start = html.find("<html").or_else(|| html.find("<HTML"))? + "<html".len();
+    let tag = &html[start..start + html[start..].find('>')?];
+    let old = tag
+        .split_ascii_whitespace()
+        .find(|part| part.get(..5).is_some_and(|name| name.eq_ignore_ascii_case("lang=")));
+    let new = format!("lang=\"{lang}\"");
+    let tag = match old {
+        Some(old) => tag.replacen(old, &new, 1),
+        None => format!(" {new}{tag}"),
+    };
+    Some(format!("{}{tag}{}", &html[..start], &html[start + html[start..].find('>')?..]))
+}
+
+/// What the browser needs for each page, from what Vite wrote down.
+#[derive(Default)]
+struct Built {
+    pages: HashMap<String, PageFiles>,
+    /// For each island, its script and everything that one imports.
+    islands: HashMap<String, Vec<String>>,
+    /// The script that wakes the islands, and everything it imports.
+    waker: Vec<String>,
+    /// What is in `assets/` under a name that changes with the content.
+    files: HashSet<String>,
+}
+
+#[derive(Default)]
+struct PageFiles {
+    /// Tags for `<head>`.
+    head: String,
+    /// Tags for the end of `<body>`.
+    scripts: String,
+    /// Only its islands get scripts, see js/islands.js.
+    islands: bool,
+}
+
+/// Names of the entries that js/vite.js adds to those of the pages.
+const WAKER: &str = "islands";
+const ISLAND: &str = "island-";
+
+impl Built {
+    /// `styles` is about the pages with islands. Its scripts were not built.
+    fn new(
+        manifest: &str,
+        styles_of: &str,
+        read: impl Fn(&str) -> Result<String, Error>,
+    ) -> Result<Self, Error> {
+        let parse = |name: &str, json: &str| -> Result<HashMap<String, Chunk>, Error> {
+            serde_json::from_str(json)
+                .map_err(|error| Error(format!("client/.vite/{name}: {error}")))
+        };
+        let manifest = parse("manifest.json", manifest)?;
+        let styles_of = parse("styles.json", styles_of)?;
+        let mut built = Self::default();
+        for chunk in manifest.values().chain(styles_of.values()) {
+            let files = [&chunk.file].into_iter().chain(&chunk.css).chain(&chunk.assets);
+            let names = files.filter_map(|file| file.strip_prefix("assets/"));
+            built.files.extend(names.map(str::to_owned));
+        }
+        for (key, start) in styles_of.iter().filter(|(_, chunk)| chunk.is_entry) {
+            let head = styles(&with_imports(&styles_of, key), &read)?;
+            let page = PageFiles { head, islands: true, ..Default::default() };
+            built.pages.insert(start.name.clone(), page);
+        }
+        for (key, start) in manifest.iter().filter(|(_, chunk)| chunk.is_entry) {
+            let chunks = with_imports(&manifest, key);
+            let scripts = chunks.iter().map(|chunk| chunk.file.clone()).collect();
+
+            if start.name == WAKER {
+                built.waker = scripts;
+            } else if let Some(island) = start.name.strip_prefix(ISLAND) {
+                built.islands.insert(island.to_owned(), scripts);
+            } else {
+                let mut head = styles(&chunks, &read)?;
+                scripts.iter().for_each(|file: &String| head += &preload(file));
+                let page = PageFiles { head, scripts: script(&start.file), islands: false };
+                built.pages.insert(start.name.clone(), page);
+            }
+        }
+        if built.pages.is_empty() {
+            return Err(Error("client/.vite/manifest.json has no pages".into()));
+        }
+        Ok(built)
+    }
+
+    /// Tags for `<head>` and for the end of `<body>` that wake these islands. A
+    /// page without islands needs no script at all.
+    fn wake(&self, islands: &[UsedIsland]) -> Result<(String, String), Error> {
+        if islands.is_empty() {
+            return Ok(Default::default());
+        }
+        let mut late = serde_json::Map::new();
+        let mut early: Vec<&String> = Vec::new();
+        let mut start = String::new();
+        for UsedIsland(name, when) in islands {
+            let scripts = self.islands.get(name).filter(|scripts| !scripts.is_empty());
+            let scripts = scripts.ok_or_else(|| {
+                Error(format!("the island {name} is not in dist/client, build both parts again"))
+            })?;
+            if when == "load" {
+                start += &script(&scripts[0]);
+                early.extend(
+                    scripts.iter().filter(|file| !early.contains(file)).collect::<Vec<_>>(),
+                );
+            } else {
+                // fetched when they come near the screen
+                late.insert(name.clone(), format!("/{}", scripts[0]).into());
+            }
+        }
+        // each island brings the script that watches for the others
+        if start.is_empty() {
+            let waker = self.waker.first();
+            start = script(waker.ok_or_else(|| Error("the islands were not built".into()))?);
+            early.extend(&self.waker);
+        }
+        let head = early.into_iter().map(|file| preload(file)).collect();
+        if !late.is_empty() {
+            let list = serde_json::Value::Object(late).to_string().replace('<', "\\u003c");
+            let id = "type=\"application/json\" id=\"islands\"";
+            start = format!("\n<script {id}>{list}</script>{start}");
+        }
+        Ok((head, start))
+    }
+}
+
+/// An entry and everything it imports, each once.
+fn with_imports<'a>(manifest: &'a HashMap<String, Chunk>, entry: &'a String) -> Vec<&'a Chunk> {
+    let mut keys = vec![entry];
+    let mut next = 0;
+    while let Some(chunk) = keys.get(next).and_then(|key| manifest.get(*key)) {
+        for import in &chunk.imports {
+            if !keys.contains(&import) {
+                keys.push(import);
+            }
+        }
+        next += 1;
+    }
+    keys.iter().filter_map(|key| manifest.get(*key)).collect()
+}
+
+fn preload(file: &str) -> String {
+    format!("<link rel=\"modulepreload\" href=\"/{file}\">\n")
+}
+
+/// `async`, so that nothing else waits for it. It comes after all it needs.
+fn script(file: &str) -> String {
+    format!("\n<script type=\"module\" async src=\"/{file}\"></script>")
+}
+
 /// Small styles go into the page itself: a browser shows nothing until it has
 /// them, and fetching them takes another trip to the server.
-fn page_assets(
-    manifest: &str,
+fn styles(
+    chunks: &[&Chunk],
     read: impl Fn(&str) -> Result<String, Error>,
-) -> Result<HashMap<String, String>, Error> {
-    let manifest: HashMap<String, Chunk> = serde_json::from_str(manifest)
-        .map_err(|error| Error(format!("client/.vite/manifest.json: {error}")))?;
-    let mut pages = HashMap::new();
-    for (key, start) in manifest.iter().filter(|(_, chunk)| chunk.is_entry) {
-        // the page and everything it imports, each once
-        let mut keys = vec![key];
-        let mut next = 0;
-        while let Some(chunk) = keys.get(next).and_then(|key| manifest.get(*key)) {
-            for import in &chunk.imports {
-                if !keys.contains(&import) {
-                    keys.push(import);
-                }
-            }
-            next += 1;
+) -> Result<String, Error> {
+    let mut files: Vec<&String> = Vec::new();
+    // what a page imports comes first, so that its own styles win
+    for css in chunks.iter().rev().flat_map(|chunk| &chunk.css) {
+        if !files.contains(&css) {
+            files.push(css);
         }
-        let chunks = || keys.iter().filter_map(|key| manifest.get(*key));
-
-        let mut styles: Vec<&String> = Vec::new();
-        // what a page imports comes first, so that its own styles win
-        for css in chunks().rev().flat_map(|chunk| &chunk.css) {
-            if !styles.contains(&css) {
-                styles.push(css);
-            }
-        }
-        let css: String = styles.iter().map(|file| read(file)).collect::<Result<_, _>>()?;
-        let mut tags = String::new();
-        if css.len() > MAX_INLINE_CSS {
-            for file in styles {
-                tags += &format!("<link rel=\"stylesheet\" href=\"/{file}\">\n");
-            }
-        } else if !css.is_empty() {
-            // `</style` in a string or comment would end the element
-            tags += &format!("<style>{}</style>\n", css.trim().replace("</", "<\\/"));
-        }
-        tags += &format!("<script type=\"module\" src=\"/{}\"></script>\n", start.file);
-        for file in chunks().map(|chunk| &chunk.file).filter(|file| **file != start.file) {
-            tags += &format!("<link rel=\"modulepreload\" href=\"/{file}\">\n");
-        }
-        pages.insert(start.name.clone(), tags);
     }
-    if pages.is_empty() {
-        return Err(Error("client/.vite/manifest.json has no pages".into()));
+    let css: String = files.iter().map(|file| read(file)).collect::<Result<_, _>>()?;
+    if css.len() > MAX_INLINE_CSS {
+        let link = |file| format!("<link rel=\"stylesheet\" href=\"/{file}\">\n");
+        return Ok(files.into_iter().map(link).collect());
     }
-    Ok(pages)
+    if css.is_empty() {
+        return Ok(css);
+    }
+    // `</style` in a string or comment would end the element
+    Ok(format!("<style>{}</style>\n", css.trim().replace("</", "<\\/")))
 }
 
 /// Styles up to this size are part of the page. About 5 kB when compressed.
@@ -331,58 +490,7 @@ struct Chunk {
     is_entry: bool,
     imports: Vec<String>,
     css: Vec<String>,
-}
-
-fn run_engine(
-    script: &str,
-    queue: &Mutex<mpsc::Receiver<Job>>,
-    started: &mpsc::Sender<Result<(), Error>>,
-) {
-    let mut runtime = JsRuntime::new(RuntimeOptions::default());
-    let render = runtime
-        .execute_script("server.js", script.to_owned())
-        .and_then(|_| runtime.execute_script("render.js", "svelteIsrRender"));
-    let render = match render {
-        Ok(render) => render,
-        Err(error) => {
-            let _ = started.send(Err(Error(format!("server/server.js: {error}"))));
-            return;
-        }
-    };
-    let _ = started.send(Ok(()));
-    loop {
-        // the lock is only held while waiting for a job, not while rendering
-        let Ok(job) = queue.lock().unwrap().recv() else {
-            return;
-        };
-        let _ = job.reply.send(call(&mut runtime, &render, &job.page, &job.props));
-    }
-}
-
-fn call(
-    runtime: &mut JsRuntime,
-    render: &v8::Global<v8::Value>,
-    page: &str,
-    props: &str,
-) -> Result<Rendered, String> {
-    deno_core::scope!(scope, runtime);
-    v8::tc_scope!(let scope, scope);
-    let render = v8::Local::new(scope, render).cast::<v8::Function>();
-    let receiver = v8::undefined(scope).into();
-    let args = [page, props].map(|arg| v8::String::new(scope, arg).map(Into::into));
-    let [Some(page), Some(props)] = args else {
-        return Err("the props are too large".into());
-    };
-    let Some(output) = render.call(scope, receiver, &[page, props]) else {
-        return Err(match scope.exception() {
-            Some(error) => error.to_rust_string_lossy(scope),
-            None => "the render was stopped".into(),
-        });
-    };
-    let output = output.to_rust_string_lossy(scope);
-    // `[head, body]`
-    let (head, body) = serde_json::from_str(&output).map_err(|error| error.to_string())?;
-    Ok(Rendered { head, body })
+    assets: Vec<String>,
 }
 
 #[cfg(test)]
@@ -402,25 +510,75 @@ mod tests {
     #[test]
     fn a_page_gets_only_its_own_files() {
         let read = |file: &str| Ok(format!("/* {file} </style> */"));
-        let pages = page_assets(MANIFEST, read).unwrap();
+        let built = Built::new(MANIFEST, "{}", read).unwrap();
+        let home = &built.pages["Home"];
         assert_eq!(
-            pages["Home"],
-            "<script type=\"module\" src=\"/assets/Home.js\"></script>\n\
+            home.head,
+            "<link rel=\"modulepreload\" href=\"/assets/Home.js\">\n\
              <link rel=\"modulepreload\" href=\"/assets/svelte.js\">\n"
         );
-        let shop = &pages["Shop"];
+        assert_eq!(
+            home.scripts,
+            "\n<script type=\"module\" async src=\"/assets/Home.js\"></script>"
+        );
+        let shop = &built.pages["Shop"].head;
         assert!(shop.starts_with(
             "<style>/* assets/card.css <\\/style> *//* assets/Shop.css <\\/style> */</style>\n"
         ));
         assert!(shop.contains("card.js") && !shop.contains("Home.js"), "{shop}");
-        assert!(page_assets("{}", read).is_err());
+        assert!(Built::new("{}", "{}", read).is_err());
+        assert!(built.files.contains("card.css") && !built.files.contains("logo.png"));
     }
 
     #[test]
     fn large_styles_stay_files() {
-        let pages = page_assets(MANIFEST, |_| Ok(" ".repeat(15_000))).unwrap();
-        assert!(!pages["Shop"].contains("<style>"));
-        assert!(pages["Shop"].starts_with("<link rel=\"stylesheet\" href=\"/assets/card.css\">"));
+        let built = Built::new(MANIFEST, "{}", |_| Ok(" ".repeat(15_000))).unwrap();
+        let shop = &built.pages["Shop"].head;
+        assert!(!shop.contains("<style>"));
+        assert!(shop.starts_with("<link rel=\"stylesheet\" href=\"/assets/card.css\">"));
+    }
+
+    #[test]
+    fn islands_bring_only_what_they_need() {
+        let manifest = r#"{
+            "_svelte.js": {"name": "svelte", "file": "assets/svelte.js"},
+            "waker": {"name": "islands", "file": "assets/islands.js", "isEntry": true,
+                "imports": ["_svelte.js"]},
+            "cart": {"name": "island-Cart-1", "file": "assets/Cart.js", "isEntry": true,
+                "imports": ["_svelte.js"], "css": ["assets/Cart.css"]},
+            "map": {"name": "island-Map-2", "file": "assets/Map.js", "isEntry": true}
+        }"#;
+        let styles = r#"{
+            "_cart": {"name": "Cart", "file": "assets/other.js", "css": ["assets/Cart.css"]},
+            "doc": {"name": "Doc", "file": "assets/Doc.js", "isEntry": true, "imports": ["_cart"]}
+        }"#;
+        let built = Built::new(manifest, styles, |file| Ok(file.into())).unwrap();
+        let doc = &built.pages["Doc"];
+        assert!(doc.islands && doc.head == "<style>assets/Cart.css</style>\n", "{}", doc.head);
+        assert_eq!(built.wake(&[]).unwrap(), Default::default());
+
+        let used = |name: &str, when: &str| UsedIsland(name.into(), when.into());
+        let (head, scripts) =
+            built.wake(&[used("Cart-1", "load"), used("Map-2", "visible")]).unwrap();
+        assert_eq!(head.matches("svelte.js").count(), 1);
+        assert!(!head.contains("islands.js") && head.contains("Cart.js"), "{head}");
+        assert!(!head.contains("Map.js") && scripts.contains(r#"{"Map-2":"/assets/Map.js"}"#));
+        assert!(scripts.ends_with("async src=\"/assets/Cart.js\"></script>"), "{scripts}");
+        let (head, scripts) = built.wake(&[used("Map-2", "visible")]).unwrap();
+        assert!(head.contains("islands.js") && scripts.contains("src=\"/assets/islands.js\""));
+        assert!(built.wake(&[used("Old-3", "load")]).is_err());
+    }
+
+    #[test]
+    fn the_language_replaces_the_one_in_the_template() {
+        let lang = |html: &str| with_lang(html, "th");
+        assert_eq!(
+            lang("<!doctype html>\n<html>x").unwrap(),
+            "<!doctype html>\n<html lang=\"th\">x"
+        );
+        assert_eq!(lang("<html dir=ltr LANG='en'>").unwrap(), "<html dir=ltr lang=\"th\">");
+        assert_eq!(lang("<html\n\tlang=\"en\">é").unwrap(), "<html\n\tlang=\"th\">é");
+        assert_eq!(lang("<p>no such tag</p>"), None);
     }
 
     #[test]

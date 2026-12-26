@@ -5,8 +5,9 @@
 
 mod cache;
 mod compress;
+mod disk;
 mod layer;
 mod tags;
 
-pub use cache::{BoxError, Config, Isr, Page, RenderError, Revalidate, Served, Status};
+pub use cache::{BoxError, Config, Isr, Kept, Page, RenderError, Revalidate, Served, Status};
 pub use layer::{IsrLayer, IsrService};

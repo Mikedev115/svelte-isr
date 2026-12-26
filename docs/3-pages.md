@@ -76,7 +76,44 @@ CSS ที่ใช้ทั้งเว็บให้ import ในคอม�
 <header><a href="/">ร้านของฉัน</a></header>
 ```
 
-ไฟล์ใน `public/` เช่น `public/favicon.ico` เปิดได้ที่ `/favicon.ico`
+ไฟล์ใน `public/` เช่น `public/favicon.ico` เปิดได้ที่ `/favicon.ico` เบราว์เซอร์ถามทุกครั้งว่าไฟล์เปลี่ยนหรือยัง จึงแก้ไฟล์แล้วเห็นของใหม่เลย
+
+## หน้าที่มีไว้อ่าน เช่น เอกสารหรือบทความ
+
+ปกติเบราว์เซอร์โหลดโค้ดของทั้งหน้า แล้วไล่ผูกกับ HTML ทุกชิ้น หน้ายาวๆ จึงช้า ทั้งที่กดได้แค่ไม่กี่จุด ใส่ `islands` แล้วบอกว่าจุดไหนกดได้ ที่เหลือเป็น HTML ล้วน
+
+```svelte title="web/pages/Article.svelte"
+<script module>
+	export const islands = true;
+</script>
+
+<script>
+	import { Long } from 'svelte-isr';
+	import Search from '../Search.svelte?island';
+	import Comments from '../Comments.svelte?island=visible';
+	import Chapter from '../Chapter.svelte';
+
+	let { chapters, comments } = $props();
+</script>
+
+<Search placeholder="ค้นหา" />
+<Long height="40rem">
+	{#each chapters as chapter}<Chapter {chapter} />{/each}
+</Long>
+<Comments {comments} />
+```
+
+| | |
+|---|---|
+| `?island` | กดได้ทันทีที่หน้าขึ้น |
+| `?island=visible` | โหลดโค้ดเมื่อเลื่อนมาใกล้ |
+| ไม่ใส่ | เป็น HTML เฉยๆ `onclick` และ `$effect` **ไม่ทำงาน** |
+
+ข้อมูลที่ส่งเข้า island ไปถึงเบราว์เซอร์เป็น JSON จึงส่งฟังก์ชัน เนื้อหาระหว่างแท็ก หรือ `bind:` ไม่ได้ และ `getContext` ข้าม island ไม่ได้ ถ้าหลาย island ต้องรู้เรื่องกัน ใช้ `$state` ในไฟล์ `.svelte.js` ร่วมกัน
+
+หน้าที่ไม่มี `islands = true` ทำงานเหมือนเดิม ใช้ `?island` ในนั้นได้ ไม่มีผลอะไร จึงใช้คอมโพเนนต์ร่วมกันได้ทุกหน้า
+
+`<Long>` ให้เบราว์เซอร์จัดหน้าเฉพาะส่วนที่ใกล้จอ `height` คือความสูงโดยประมาณของแต่ละชิ้นข้างใน ข้อความยังอยู่ครบ ค้นในหน้าและลิงก์ `#หัวข้อ` ใช้ได้ แต่ของที่ล้นออกนอกชิ้น เช่น เงา หรือไอคอนที่ยื่นออกไป จะถูกตัด
 
 ## เปลี่ยน HTML รอบหน้า
 
@@ -102,6 +139,19 @@ import { svelteIsr } from 'svelte-isr/vite';
 
 export default svelteIsr({ template: 'web/app.html' });
 ```
+
+ถ้าแต่ละหน้าคนละภาษา ให้หลังบ้านตอบ `Content-Language: en` หน้านั้นจะได้ `<html lang="en">` แทนค่าในโครง
+
+## ตัวเลข เงิน และวันที่
+
+```svelte
+{price.toLocaleString('th-TH', { style: 'currency', currency: 'THB' })}
+{new Date(date).toLocaleDateString('th-TH', { dateStyle: 'long', timeZone: 'Asia/Bangkok' })}
+```
+
+ได้ผลเหมือนในเบราว์เซอร์ ภาษาที่เขียนไว้ในโค้ดแบบ `'th-TH'` ใช้ได้เลย ถ้าภาษามาจากข้อมูล ให้บอกไว้ใน `locales: ['th-TH', 'en-US']`
+
+ใส่ `timeZone` เสมอ ไม่อย่างนั้นได้เวลาของเซิร์ฟเวอร์ ส่วน `Intl.RelativeTimeFormat` และ `Intl.ListFormat` ใช้บนเซิร์ฟเวอร์ไม่ได้
 
 ## เปิดหน้าถัดไปให้ทันใจ
 

@@ -74,10 +74,17 @@ fn write_dist(dist: &FilePath, backend: &str) {
     .unwrap();
     fs::write(dist.join("client/assets/Home.js"), "start()").unwrap();
     fs::write(dist.join("client/icons/cup.svg"), "<svg/>").unwrap();
+    // was in `public/assets`, so its name says nothing about what is in it
+    fs::write(dist.join("client/assets/logo.svg"), "<svg/>").unwrap();
     fs::write(
         dist.join("server/server.js"),
         "globalThis.svelteIsrRender = (name, props) => {
             if (name !== 'Home') throw new Error('there is no page ' + name);
+            const { run } = JSON.parse(props);
+            if (run) {
+                const result = (0, eval)(run);
+                return JSON.stringify(['', '<h1>' + JSON.stringify(result) + '</h1>']);
+            }
             return JSON.stringify(['', '<h1>' + props.replaceAll('<', '&lt;') + '</h1>']);
         };",
     )
@@ -102,6 +109,10 @@ async fn start(backend: Router) -> Site {
 async fn start_with(backend: &str) -> Site {
     let files = tempfile::tempdir().unwrap();
     write_dist(files.path(), backend);
+    run(files, &[])
+}
+
+fn run(files: tempfile::TempDir, settings: &[(&str, &str)]) -> Site {
     let mut program = Command::new(env!("CARGO_BIN_EXE_svelte-isr"))
         .arg(files.path())
         // the system picks a free port, and the program says which
@@ -110,6 +121,8 @@ async fn start_with(backend: &str) -> Site {
         .env("RUST_LOG", "error")
         .env_remove("BACKEND")
         .env_remove("MEDIA_DIR")
+        .env_remove("CACHE_DIR")
+        .envs(settings.iter().copied())
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
@@ -350,9 +363,183 @@ async fn media_and_files() {
 
     let script = site.get("/assets/Home.js").await;
     assert!(script.text() == "start()" && script.header("cache-control").contains("immutable"));
-    assert_eq!(site.get("/icons/cup.svg").await.text(), "<svg/>");
+    for path in ["/icons/cup.svg", "/assets/logo.svg"] {
+        let file = site.get(path).await;
+        assert_eq!(file.text(), "<svg/>");
+        assert_eq!(file.header("cache-control"), "public, max-age=0, must-revalidate", "{path}");
+        let seen = [("if-modified-since", file.header("last-modified"))];
+        let again = site.send("GET", path, &seen, Body::empty()).await;
+        assert_eq!(again.status, StatusCode::NOT_MODIFIED);
+    }
     // what only the server needs
     for path in ["/.vite/manifest.json", "/server/config.json", "/assets/../server/config.json"] {
         assert_eq!(site.get(path).await.status, StatusCode::NOT_FOUND, "{path}");
     }
+}
+
+/// A backend whose pages run the script in the address.
+async fn scripts(settings: &[(&str, &str)]) -> Site {
+    let backend = Router::new().fallback(async |uri: Uri| {
+        let script = percent_decode(uri.query().unwrap_or_default());
+        page(json!({ "run": script }))
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, backend).await });
+    let files = tempfile::tempdir().unwrap();
+    write_dist(files.path(), &format!("http://{address}"));
+    run(files, settings)
+}
+
+fn percent_decode(text: &str) -> String {
+    let mut bytes = Vec::new();
+    let mut rest = text.bytes();
+    while let Some(byte) = rest.next() {
+        if byte == b'%' {
+            let hex = [rest.next().unwrap(), rest.next().unwrap()];
+            bytes.push(u8::from_str_radix(std::str::from_utf8(&hex).unwrap(), 16).unwrap());
+        } else {
+            bytes.push(byte);
+        }
+    }
+    String::from_utf8(bytes).unwrap()
+}
+
+impl Site {
+    /// The result of a script inside a render, or nothing if that failed.
+    async fn eval(&self, script: &str) -> Option<serde_json::Value> {
+        let query: String = script.bytes().map(|byte| format!("%{byte:02X}")).collect();
+        let answer = self.get(&format!("/run?{query}")).await;
+        let text = answer.text();
+        let start = text.find("<h1>")? + 4;
+        Some(serde_json::from_str(&text[start..text.find("</h1>")?]).unwrap())
+    }
+}
+
+#[tokio::test]
+async fn a_page_that_never_ends_does_not_stop_the_others() {
+    let site = scripts(&[("ENGINES", "2"), ("RENDER_TIMEOUT", "0.5")]).await;
+    // more than there are engines
+    let endless = (0..6).map(|_| site.eval("for (;;) {}"));
+    let started = std::time::Instant::now();
+    let (results, one) =
+        tokio::join!(futures_util::future::join_all(endless), async { site.eval("1").await });
+    assert!(results.iter().all(Option::is_none));
+    assert_eq!(one, Some(json!(1)), "waits for its turn, and gets it");
+    assert!(started.elapsed() < Duration::from_secs(20), "{:?}", started.elapsed());
+
+    // neither may take the program with it
+    for script in ["(function f() { f() })()", "/(a+)+b/.test('a'.repeat(40))", "throw 1"] {
+        assert_eq!(site.eval(script).await, None, "{script}");
+        assert_eq!(site.eval("2").await, Some(json!(2)), "after {script}");
+    }
+}
+
+#[tokio::test]
+async fn a_page_that_eats_memory_is_stopped() {
+    let site = scripts(&[("ENGINES", "1")]).await;
+    let script = "const all = []; for (;;) all.push(new Array(1000).fill(all.length))";
+    assert_eq!(site.eval(script).await, None);
+    assert_eq!(site.eval("1").await, Some(json!(1)));
+}
+
+#[tokio::test]
+async fn scripts_find_what_browsers_have() {
+    let site = scripts(&[]).await;
+    for (script, expected) in [
+        (
+            "new URL('../b?x=1#y', 'https://a.example:8443/c/d').href",
+            json!("https://a.example:8443/b?x=1#y"),
+        ),
+        (
+            "const u = new URL('https://a.example/?q=1'); u.searchParams.set('q', 'ชา & นม'); u.pathname = '/ก'; String(u)",
+            json!("https://a.example/%E0%B8%81?q=%E0%B8%8A%E0%B8%B2+%26+%E0%B8%99%E0%B8%A1"),
+        ),
+        (
+            "const v = new URL('https://a.example/?a=1'); const p = v.searchParams; v.search = '?b=2'; [...p]",
+            json!([["b", "2"]]),
+        ),
+        ("[URL.canParse('nope'), URL.canParse('/x', 'http://a')]", json!([false, true])),
+        ("try { new URL('nope') } catch (error) { error instanceof TypeError }", json!(true)),
+        (
+            "JSON.stringify({ u: new URL('http://EXAMPLE.com:80') })",
+            json!("{\"u\":\"http://example.com/\"}"),
+        ),
+        (
+            "const s = new URLSearchParams({ a: 1, b: 'x y' }); s.append('a', 2); s.delete('b'); [s.getAll('a'), s.size, s.get('b'), s + '']",
+            json!([["1", "2"], 2, null, "a=1&a=2"]),
+        ),
+        ("new URLSearchParams('?a=%E0%B8%81&b=%zz+%FF').get('b')", json!("%zz \u{fffd}")),
+        (
+            "clearTimeout(setTimeout(() => {}, 10)); clearInterval(setInterval(() => {}, 1)); typeof setTimeout(() => {})",
+            json!("number"),
+        ),
+        (
+            "const d = structuredClone({ a: [new Date(0), new Map([[1, new Set([2])]])] }); [d.a[0].getTime(), [...d.a[1].get(1)]]",
+            json!([0, [2]]),
+        ),
+        (
+            "const loop = {}; loop.self = loop; const c = structuredClone(loop); c !== loop && c.self === c",
+            json!(true),
+        ),
+        (
+            "[...new TextEncoder().encode('ก😀\\ud800')]",
+            json!([224, 184, 129, 240, 159, 152, 128, 239, 191, 189]),
+        ),
+        (
+            "new TextDecoder().decode(new Uint8Array([0xef, 0xbb, 0xbf, 224, 184, 129, 0xff, 0xe0, 0x80, 65]))",
+            json!("ก\u{fffd}\u{fffd}\u{fffd}A"),
+        ),
+        (
+            "[btoa('a\\xff'), atob('Yf8=') === 'a\\xff', atob(btoa('abcd'))]",
+            json!(["Yf8=", true, "abcd"]),
+        ),
+    ] {
+        assert_eq!(site.eval(script).await, Some(expected), "{script}");
+    }
+}
+
+#[tokio::test]
+async fn each_page_can_have_its_own_language() {
+    let backend = Router::new().route(
+        "/{lang}",
+        get(async |axum::extract::Path(lang): axum::extract::Path<String>| {
+            ([("content-language", lang)], page(json!({})))
+        }),
+    );
+    let site = start(backend).await;
+    assert!(site.get("/th").await.text().contains("<html lang=\"th\">"));
+    assert!(site.get("/en-GB").await.text().contains("<html lang=\"en-GB\">"));
+    // a list, or something else that is not a language
+    assert!(site.get("/en,th").await.text().contains("<html>"));
+}
+
+#[tokio::test]
+async fn a_restart_while_the_backend_is_down_shows_the_copy() {
+    let cache = tempfile::tempdir().unwrap();
+    let settings = [("CACHE_DIR", cache.path().to_str().unwrap())];
+    // this port answers now, and later it does not
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let backend = Router::new().route("/", get(async || page(json!({ "price": 60 }))));
+    let running = tokio::spawn(async move { axum::serve(listener, backend).await });
+
+    let files = || {
+        let files = tempfile::tempdir().unwrap();
+        write_dist(files.path(), &address);
+        files
+    };
+    let site = run(files(), &settings);
+    assert_eq!(site.get("/").await.header("x-isr"), "MISS");
+    std::thread::sleep(Duration::from_millis(500));
+    drop(site); // stopped at once, as by a crash
+    running.abort();
+    let _ = running.await;
+
+    let site = run(files(), &settings);
+    let kept = site.get("/").await;
+    assert_eq!((kept.status, kept.header("x-isr")), (StatusCode::OK, "STALE"));
+    assert!(kept.text().contains("60"));
+    // others were never kept
+    assert_eq!(site.get("/kept/x").await.status, StatusCode::BAD_GATEWAY);
 }

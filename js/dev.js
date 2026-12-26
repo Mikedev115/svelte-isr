@@ -4,9 +4,9 @@ import http from 'node:http';
 import net from 'node:net';
 import { json as collect } from 'node:stream/consumers';
 import { binary } from './binary.js';
+import { islandPages, PREFIX } from './islands-plugin.js';
 import { file, pageNames } from './vite.js';
 
-const PREFIX = 'virtual:svelte-isr/';
 const TEMPLATE = `<!doctype html>
 <html>
 <head>
@@ -26,7 +26,7 @@ const INSTRUCTIONS = ['x-isr-expire', 'x-isr-refresh', 'x-isr-tags', 'x-isr-reva
  * Does in Vite what the real server does, so that saving a file updates the page
  * at once. Nothing is kept here: every request asks the backend.
  */
-export function dev({ backend = '', cache, query, headers: shared, media, template, pages }) {
+export function dev({ backend = '', cache, query, headers: shared, media, template, pages, found }) {
 	backend = new URL(process.env.BACKEND || backend);
 	const kept = cache.map((path) => {
 		const parts = path.split(/(\{\*?\w+\})/).map((part) => {
@@ -65,12 +65,21 @@ export function dev({ backend = '', cache, query, headers: shared, media, templa
 		name: 'svelte-isr:dev',
 		resolveId: (id) => (id.startsWith(PREFIX) ? `\0${id}` : null),
 		load(id) {
-			if (!id.startsWith(`\0${PREFIX}`)) return;
-			const [kind, name] = id.slice(PREFIX.length + 1).split('/');
+			const [, kind, name] = /^\0virtual:svelte-isr\/(client|server)\/(\w+)$/.exec(id) ?? [];
+			if (!kind) return;
 			const page = `import Page from ${file(pages, name)};`;
-			return kind === 'client'
-				? `import { start } from 'svelte-isr/client'; ${page} start(Page);`
-				: `import { render } from 'svelte/server'; ${page} export default (props) => render(Page, { props });`;
+			const quiet = islandPages(pages, [name]).length > 0;
+			if (kind === 'server') {
+				return `import { show } from 'svelte-isr/server'; ${page}
+					export default (props) => show(Page, props, ${quiet});`;
+			}
+			if (!quiet) return `import { start } from 'svelte-isr/client'; ${page} start(Page);`;
+			// The page is only here for its styles. It is not alive, so nothing in it
+			// can be replaced by a newer version.
+			return `import 'svelte-isr/islands'; ${page}
+				import.meta.hot?.on('vite:beforeUpdate', ({ updates }) => {
+					if (updates.some(({ type }) => type === 'js-update')) location.reload();
+				});`;
 		},
 
 		configureServer(vite) {
@@ -90,15 +99,23 @@ export function dev({ backend = '', cache, query, headers: shared, media, templa
 				if (native) props = await findMedia(props, native);
 
 				const { default: page } = await vite.ssrLoadModule(`${PREFIX}server/${name}`);
-				const { head, body } = page(props);
-				const data = JSON.stringify(props).replaceAll('<', '\\u003c');
-				const script = `/@id/__x00__${PREFIX}client/${name}`;
+				const [head, body, islands] = page(props);
+				const url = (id) => encodeURI(`/@id/__x00__${id}`);
+				const quiet = islandPages(pages, [name]).length > 0;
+				const wanted = (kind) => islands.filter(([, when]) => when === kind).map(([name]) => [name, url(found.get(name))]);
+				const data = JSON.stringify(quiet ? Object.fromEntries(wanted('visible')) : props).replaceAll('<', '\\u003c');
+				const scripts = [url(`${PREFIX}client/${name}`), ...wanted('load').map(([, file]) => file)];
+				const lang = /^[a-z0-9-]+$/i.exec(answer.headers['content-language'] ?? '')?.[0];
 				const html = (template ? fs.readFileSync(template, 'utf8') : TEMPLATE)
-					.replace('<!--head-->', () => `${head}<script type="module" src="${script}"></script>`)
+					.replace(/<html\b[^>]*/i, (tag) =>
+						lang ? `${tag.replace(/\slang=("[^"]*"|'[^']*'|\S+)/i, '')} lang="${lang}"` : tag
+					)
+					.replace('<!--head-->', () => head)
 					.replace(
 						'<!--body-->',
 						() =>
-							`<div id="app">${body}</div><script type="application/json" id="props">${data}</script>`
+							`<div id="app">${body}</div><script type="application/json" id="${quiet ? 'islands' : 'props'}">${data}</script>` +
+							scripts.map((src) => `<script type="module" src="${src}"></script>`).join('')
 					);
 
 				const headers = { ...answer.headers };

@@ -3,8 +3,10 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import zlib from 'node:zlib';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
-import { mergeConfig } from 'vite';
+import { build, mergeConfig } from 'vite';
 import { dev } from './dev.js';
+import { islandPages, islands, PREFIX } from './islands-plugin.js';
+import { addLocales } from './locales.js';
 
 /**
  * Every `.svelte` file directly in `pages` is a page: a backend shows
@@ -21,6 +23,10 @@ import { dev } from './dev.js';
  * @param {string[]} [options.query] query parameters that change a kept page
  * @param {string[]} [options.headers] request headers that change a kept page
  * @param {string} [options.media] a folder for images and videos, to turn them on
+ * @param {string} [options.cacheDir] a folder for a copy of the kept pages, for when
+ *   the server starts again while the backend is down
+ * @param {string[]} [options.locales] languages for `toLocaleString` and `Intl` on the
+ *   server, besides those that are written in the code, such as `th-TH`
  * @param {string} [options.template] an HTML file with `<!--head-->` and `<!--body-->`
  * @param {string} [options.pages] default `web/pages`
  * @param {object} [options.svelte] options for vite-plugin-svelte
@@ -32,6 +38,8 @@ export function svelteIsr({
 	query = [],
 	headers = [],
 	media,
+	cacheDir,
+	locales = [],
 	template,
 	pages = 'web/pages',
 	svelte: options = {},
@@ -41,54 +49,126 @@ export function svelteIsr({
 	if (wrong !== undefined) {
 		throw new Error(`cache: ${JSON.stringify(wrong)}: write paths like /product/{id} or /blog/{*rest}`);
 	}
-	const settings = { backend, cache, query, headers: headers.map((name) => name.toLowerCase()), media };
-	return ({ mode, command, isPreview }) => {
+	// only tells other tools which Svelte this is, at the price of one more request
+	options = { ...options, compilerOptions: { discloseVersion: false, ...options.compilerOptions } };
+	const settings = { backend, cache, query, headers: headers.map((name) => name.toLowerCase()), media, cacheDir };
+	return async ({ mode, command, isPreview }) => {
 		if (command === 'serve' && !isPreview) {
-			const plugins = [svelte(options), dev({ ...settings, template, pages })];
+			const found = new Map();
+			const plugins = [
+				svelte(options),
+				islands((name, id) => found.set(name, id)),
+				dev({ ...settings, template, pages, found })
+			];
 			// The address of `svelte-isr start`. Vite's own `localhost` is only ::1 on
 			// some computers, where a backend could not send photos to 127.0.0.1.
 			const server = { host: '127.0.0.1', port: 3000 };
-			return mergeConfig({ plugins, appType: 'custom', server }, vite);
+			// so that it shares one Svelte with the pages
+			const ssr = { noExternal: ['svelte-isr'] };
+			return mergeConfig({ plugins, appType: 'custom', server, ssr }, vite);
 		}
-		const config = mode === 'server' ? server(pages, options, settings, template) : client(pages, options);
-		return mergeConfig(config, vite);
+		if (mode !== 'server') return mergeConfig(await client(pages, options, vite), vite);
+		const config = mergeConfig(server(pages, options, settings, template, locales), vite);
+		// the client build has them, and the server program looks for them there
+		return { ...config, publicDir: false };
 	};
 }
 
-const PREFIX = 'virtual:svelte-isr/';
-
-function client(pages, options) {
+async function client(pages, options, vite) {
 	const names = pageNames(pages);
+	const quiet = islandPages(pages, names);
+	const input = {};
+	for (const name of names) if (!quiet.includes(name)) input[name] = PREFIX + name;
+	const found = new Map();
+	let still = [];
+	if (quiet.length) {
+		still = await styles(pages, quiet, options, vite, found);
+		input.islands = `${PREFIX}islands`;
+		for (const [name, id] of found) input[`island-${name}`] = id;
+	}
 	return {
 		// a script for each page, which shares what it has in common with others
 		plugins: [
 			svelte(options),
-			virtual((name) => [
-				`import { start } from 'svelte-isr/client';`,
-				`import Page from ${file(pages, name)};`,
-				`start(Page);`
-			]),
+			islands(),
+			virtual((name) => {
+				if (name === 'islands') return [`import 'svelte-isr/islands';`];
+				return [
+					`import { start } from 'svelte-isr/client';`,
+					`import Page from ${file(pages, name)};`,
+					`start(Page);`
+				];
+			}),
+			{
+				name: 'svelte-isr:styles',
+				generateBundle(_, bundle) {
+					for (const { fileName, source } of still) {
+						if (!bundle[fileName]) this.emitFile({ type: 'asset', fileName, source });
+					}
+				}
+			},
 			compress()
 		],
 		build: {
 			manifest: true,
 			outDir: 'dist/client',
 			modulePreload: { polyfill: false },
-			rolldownOptions: { input: Object.fromEntries(names.map((name) => [name, PREFIX + name])) }
+			rolldownOptions: {
+				input,
+				output: {
+					// what several pages need of Svelte is one file, not many tiny ones
+					codeSplitting: {
+						groups: [
+							{ name: 'svelte', test: /[\\/](svelte[\\/]src|svelte-isr[\\/]js)[\\/].+\.js$/, minShareCount: 2 }
+						]
+					}
+				}
+			}
 		}
 	};
 }
 
-function server(pages, options, settings, template) {
+/**
+ * Pages with islands need the styles and images of everything in them, but the
+ * scripts of the islands only. So those pages are built once more on their own, and
+ * the scripts that come out are thrown away.
+ */
+async function styles(pages, names, options, vite, found) {
+	const config = {
+		configFile: false,
+		logLevel: 'warn',
+		mode: 'client',
+		plugins: [
+			svelte(options),
+			islands((name, id) => found.set(name, id)),
+			virtual((name) => [`import Page from ${file(pages, name)};`, `globalThis.svelteIsrPage = Page;`])
+		],
+		build: {
+			manifest: '.vite/styles.json',
+			modulePreload: { polyfill: false },
+			rolldownOptions: { input: Object.fromEntries(names.map((name) => [name, PREFIX + name])) }
+		}
+	};
+	const whole = mergeConfig(config, vite);
+	const { output } = await build({ ...whole, publicDir: false, build: { ...whole.build, write: false } });
+	return output.filter(({ type }) => type === 'asset');
+}
+
+function server(pages, options, settings, template, locales) {
 	const names = pageNames(pages);
 	return {
 		plugins: [
-			svelte({ ...options, emitCss: false }),
+			// the styles come from the client build, the server only needs their class names
+			svelte({ ...options, emitCss: true }),
+			islands(),
 			virtual(() => [
+				// first, because a page may format something while it loads
+				`import 'svelte-isr/intl';`,
 				`import { serve } from 'svelte-isr/server';`,
 				...names.map((name) => `import ${name} from ${file(pages, name)};`),
-				`serve({ ${names.join(', ')} });`
+				`serve({ ${names.join(', ')} }, ${JSON.stringify(islandPages(pages, names))});`
 			]),
+			addLocales(locales, template),
 			{
 				name: 'svelte-isr:settings',
 				generateBundle() {
@@ -132,8 +212,11 @@ function virtual(lines) {
 	return {
 		name: 'svelte-isr:pages',
 		resolveId: (id) => (id.startsWith(PREFIX) ? `\0${id}` : null),
-		load: (id) =>
-			id.startsWith(`\0${PREFIX}`) ? lines(id.slice(PREFIX.length + 1)).join('\n') : null
+		load(id) {
+			const name = id.startsWith(`\0${PREFIX}`) && id.slice(PREFIX.length + 1);
+			// those two are for islands-plugin.js
+			return name && !/^(island|wake)\//.test(name) ? lines(name).join('\n') : null;
+		}
 	};
 }
 

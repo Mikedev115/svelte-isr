@@ -40,7 +40,7 @@ X-Svelte-Page: Home
 	"devDependencies": {
 		"@sveltejs/vite-plugin-svelte": "^7.4.0",
 		"svelte": "^5.63.0",
-		"svelte-isr": "github:Mikedev115/svelte-isr",
+		"svelte-isr": "https://github.com/Mikedev115/svelte-isr/archive/refs/tags/v0.2.0.tar.gz",
 		"vite": "^8.4.6"
 	}
 }

@@ -67,7 +67,7 @@
 	<main id="main" class="landing">
 		<section class="hero">
 			<div class="hero-text">
-				<p class="stamp">svelte-isr 0.1 · ไลบรารีสำหรับ Svelte · MIT</p>
+				<p class="stamp">svelte-isr 0.2 · ไลบรารีสำหรับ Svelte · MIT</p>
 				<h1>หน้า Svelte <br />ที่โหลด<em>ไวขึ้น</em></h1>
 				<p class="lede">
 					svelte-isr คือไลบรารีสำหรับ Svelte โดยตรง — เรนเดอร์หน้าเป็น HTML ตั้งแต่เซิร์ฟเวอร์
@@ -267,7 +267,7 @@
 				</div>
 			</div>
 			<ul class="caveats">
-				<li>svelte-isr ยังรุ่น 0.1 ยังไม่มีเว็บใหญ่ใช้จริง — ลองกับงานเล็กก่อน</li>
+				<li>svelte-isr ยังรุ่น 0.2 ยังไม่มีเว็บใหญ่ใช้จริง — ลองกับงานเล็กก่อน</li>
 				<li>svelte-isr รันได้ตัวเดียว หน้าที่เก็บอยู่ในแรม ส่วนหลังบ้านมีกี่ตัวก็ได้</li>
 				<li>เก็บไว้แจกได้เฉพาะหน้าที่ทุกคนเห็นเหมือนกัน — หลังบ้านจะไม่ได้รับ cookie ในหน้าเหล่านั้น</li>
 				<li>ใช้ <code>await</code> ในคอมโพเนนต์ไม่ได้ ดึงข้อมูลในหลังบ้านแล้วส่งมา</li>

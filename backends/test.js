@@ -65,7 +65,16 @@ for (const name of chosen.length ? chosen : Object.keys(commands)) {
 		check(!home.headers.has('x-svelte-page') && !home.headers.has('x-isr-tags'), 'hides instructions');
 		if (!dev) check((await get('/')).headers.get('x-isr') === 'HIT', 'keeps the page');
 
-		check((await get('/product/2')).text.includes('ชาไทย'), 'passes the path');
+		check(home.text.includes('<svelte-island name="Search-') && !home.text.includes('id="props"'), 'sends only the island');
+		if (!dev) {
+			const scripts = [...home.text.matchAll(/<script type="module" async src="([^"]+)"/g)];
+			check(scripts.length === 1 && scripts[0][1].includes('island-Search'), 'and its script');
+			check((await fetch(SITE + scripts[0][1])).headers.get('cache-control').includes('immutable'), 'for good');
+		}
+
+		const product = (await get('/product/2')).text;
+		check(product.includes('ชาไทย'), 'passes the path');
+		check(product.includes('฿45.00'), 'writes money in Thai');
 		check((await get('/product/9')).status === 404, 'passes the status');
 		const api = await get('/api/products');
 		check(JSON.parse(api.text)[0].price === 60, 'sends other answers on');

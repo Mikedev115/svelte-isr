@@ -15,6 +15,8 @@ summary: ทุก header คำสั่ง และค่าที่ปร�
 | `X-Isr-Expire: a, b` | ข้อมูลของป้ายนี้เปลี่ยน คนถัดไปรอของใหม่ |
 | `X-Isr-Refresh: a, b` | ข้อมูลของป้ายนี้เปลี่ยน คนถัดไปเห็นของเก่าไปก่อน |
 
+`Content-Language: th` ที่หลังบ้านตอบ กลายเป็น `<html lang="th">` ของหน้านั้นด้วย
+
 `X-Isr-Expire` และ `X-Isr-Refresh` ใช้ได้กับคำตอบทุกแบบ ยกเว้นหน้าที่อยู่ใน `cache`
 
 JSON ใหญ่ได้ไม่เกิน 8 MiB
@@ -40,10 +42,22 @@ Django ต้องใส่ทั้งโดเมนจริงและ `12
 | `query` | `[]` | query ที่เปลี่ยนหน้าใน `cache` |
 | `headers` | `[]` | header ที่เปลี่ยนหน้าใน `cache` |
 | `media` | ปิด | โฟลเดอร์รูปและวิดีโอ |
+| `cacheDir` | ปิด | โฟลเดอร์สำรองของหน้าที่เก็บไว้ [ใช้ตอนหลังบ้านล่ม](4-isr.md) |
+| `locales` | ที่เจอในโค้ด | ภาษาของ `toLocaleString` บนเซิร์ฟเวอร์ |
 | `template` | โครงเปล่า | ไฟล์ HTML รอบหน้า |
 | `pages` | `web/pages` | โฟลเดอร์ของหน้า |
 | `svelte` | `{}` | ค่าของ [vite-plugin-svelte](https://github.com/sveltejs/vite-plugin-svelte/blob/main/docs/config.md) |
 | `vite` | `{}` | ค่าอื่นของ [Vite](https://vite.dev/config/) |
+
+## ในคอมโพเนนต์
+
+| | ทำอะไร |
+|---|---|
+| `export const islands = true` ใน `<script module>` ของหน้า | [เบราว์เซอร์โหลดเฉพาะโค้ดของ island](3-pages.md) |
+| `import X from './X.svelte?island'` | ส่วนที่กดได้ในหน้านั้น |
+| `import X from './X.svelte?island=visible'` | โหลดเมื่อเลื่อนมาใกล้ |
+| `<Long height="40rem">` | เนื้อหายาว จัดหน้าเฉพาะส่วนที่ใกล้จอ |
+| `<Image>`, `<Video>` | [รูปและวิดีโอ](5-media.md) |
 
 ## คำสั่ง
 

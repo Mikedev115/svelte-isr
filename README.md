@@ -1,12 +1,12 @@
 # svelte-isr
 
-หน้าบ้านเป็น Svelte หลังบ้านเป็นภาษาอะไรก็ได้ `svelte-isr` เรนเดอร์หน้า ทำ ISR (เก็บหน้าไว้แจก แล้วทำหน้าใหม่เบื้องหลัง) และแปลงรูปกับวิดีโอให้ หลังบ้านทำแค่ตอบ JSON
+The front end is Svelte, the backend can be in any language. `svelte-isr` renders the pages, does ISR (keeps a page to serve, then rebuilds it in the background), and converts images and video. Your backend only has to answer with JSON.
 
-*Svelte pages for a backend in any language. Your backend answers with JSON and an `X-Svelte-Page` header; svelte-isr renders the page, keeps it (ISR), and converts images and video. The documentation is in Thai.*
+*The documentation is in Thai.*
 
-**[เริ่มต้นใช้งาน](docs/1-start.md)** · [Svelte ใน 10 นาที](docs/2-svelte.md) · [หน้าเว็บ](docs/3-pages.md) · [ISR](docs/4-isr.md) · [รูปและวิดีโอ](docs/5-media.md) · [ขึ้นเซิร์ฟเวอร์จริง](docs/6-deploy.md) · [ค่าทั้งหมด](docs/7-reference.md) · [แก้ปัญหา](docs/8-help.md) · [ฝังใน Rust](docs/9-rust.md)
+**[Get started](docs/1-start.md)** · [Svelte in 10 minutes](docs/2-svelte.md) · [Pages](docs/3-pages.md) · [ISR](docs/4-isr.md) · [Images and video](docs/5-media.md) · [Deploying](docs/6-deploy.md) · [All options](docs/7-reference.md) · [Troubleshooting](docs/8-help.md) · [Embedding in Rust](docs/9-rust.md)
 
-## หลังบ้านพูดแค่นี้
+## The backend says only this
 
 ```http
 HTTP/1.1 200 OK
@@ -14,10 +14,10 @@ Content-Type: application/json
 X-Svelte-Page: Home
 X-Isr-Tags: products
 
-{ "products": [{ "id": 1, "name": "กาแฟ", "price": 60 }] }
+{ "products": [{ "id": 1, "name": "Coffee", "price": 60 }] }
 ```
 
-ไม่ต้องลงไลบรารีในหลังบ้าน [ร้านเดียวกันด้วย Go, Python และ Rust](backends/) ใช้หน้าบ้านชุดเดียวกัน และผ่านเทสต์ชุดเดียวกัน
+No library to install in the backend. [The same shop in Go, Python and Rust](backends/) shares one set of pages and passes one set of tests.
 
 ```svelte
 <script>
@@ -25,59 +25,59 @@ X-Isr-Tags: products
 </script>
 
 {#each products as product (product.id)}
-	<p>{product.name} {product.price} บาท</p>
+	<p>{product.name} {product.price} baht</p>
 {/each}
 ```
 
-ข้อมูลเปลี่ยนเมื่อไร ตอบ `X-Isr-Expire: products` ทุกหน้าที่ใช้สินค้าก็ใหม่ทันที
+When the data changes, answer `X-Isr-Expire: products` and every page that uses products is fresh at once.
 
-## ได้อะไรบ้าง
+## What you get
 
-- **`svelte-isr dev`** บันทึกไฟล์แล้วหน้าเว็บเปลี่ยนทันที
-- **ISR** คนแห่มาร้อยคน ถามหลังบ้านครั้งเดียว และหน้าเว็บยังเปิดได้ตอนหลังบ้านล่ม
-- **CSS/JS** แยกตามหน้า ฝัง CSS เล็กๆ และบีบอัดตั้งแต่ตอน build
-- **รูปและวิดีโอ** HEIC, PNG, TIFF ฯลฯ เป็น WebP หลายขนาด วิดีโอเป็น MP4 ด้วย ffmpeg
-- **ส่งต่ออย่างอื่นตามเดิม** API, ฟอร์ม, cookie, redirect, WebSocket
+- **`svelte-isr dev`** saves a file and the page changes at once.
+- **ISR** a hundred people arrive at once, the backend is asked once, and the page still opens when the backend is down.
+- **CSS/JS** split per page, small CSS inlined, compressed at build time.
+- **Images and video** HEIC, PNG, TIFF and more become WebP at several sizes; video becomes MP4 with ffmpeg.
+- **Everything else passes through** APIs, forms, cookies, redirects, WebSocket.
 
-เซิร์ฟเวอร์เป็นโปรแกรมไฟล์เดียว ข้างในเขียนด้วย Rust แต่คุณไม่ต้องรู้หรือลง Rust
+The server is a single program, written in Rust inside, and you never have to know or install Rust.
 
-## ตัวเลข
+## Numbers
 
-ร้านค้า 12 สินค้าหน้าเดียวกัน บนเครื่อง 4 คอร์ [วิธีวัดและข้อควรระวัง](bench/README.md)
+A shop with 12 products on one page, on a 4-core machine. [How it was measured and what to watch for](bench/README.md)
 
 | | svelte-isr | Next.js 16 | SvelteKit 3 |
 |---|---|---|---|
-| ภาพใหญ่สุดขึ้นจอ (เน็ตมือถือช้า) | **1,116 ms** | 1,524 ms | 1,172 ms |
-| ปุ่มกดได้ | 806 ms | 2,203 ms | **632 ms** |
+| Largest image on screen (slow mobile) | **1,116 ms** | 1,524 ms | 1,172 ms |
+| Button ready | 806 ms | 2,203 ms | **632 ms** |
 | JavaScript | **17 KB** | 145 KB | 38 KB |
-| รวมทั้งหน้า | 327 KB | 453 KB | **266 KB** |
-| ครั้ง/วินาที ต่อ 1 คอร์ | **32,201** | 1,049 | 437 |
+| Whole page | 327 KB | 453 KB | **266 KB** |
+| Requests per second on 1 core | **32,201** | 1,049 | 437 |
 
-SvelteKit ไม่มี ISR ในตัวเมื่อรันบนเซิร์ฟเวอร์เอง จึงเรนเดอร์ทุกครั้ง
+SvelteKit has no built-in ISR when it runs on your own server, so it renders every time.
 
-## ควรรู้ก่อนใช้
+## Know before you use it
 
-- รุ่น 0.1 ยังไม่มีเว็บใหญ่ใช้จริง
-- `svelte-isr` รันได้ตัวเดียว หน้าที่เก็บอยู่ในแรม ส่วนหลังบ้านมีกี่ตัวก็ได้
-- เก็บไว้แจกได้เฉพาะหน้าที่ทุกคนเห็นเหมือนกัน หลังบ้านจะไม่ได้รับ cookie ในหน้าเหล่านั้น
-- ใช้ `await` ในคอมโพเนนต์ไม่ได้ ดึงข้อมูลในหลังบ้านแล้วส่งมา
-- เปลี่ยนหน้าด้วยการโหลดหน้าใหม่ตามปกติ ไม่ใช่แบบแอปหน้าเดียว (SPA)
-- คอมโพเนนต์ที่วนไม่รู้จบจะทำให้ตัวเรนเดอร์ค้างไปหนึ่งตัวจนกว่าจะเปิดโปรแกรมใหม่
+- Version 0.1 has not yet run a large production site.
+- Run only one `svelte-isr`; the pages it keeps are held in memory. The backend can have as many instances as you like.
+- Only pages that look the same to everyone can be kept; the backend does not receive cookies on those pages.
+- `await` does not work in components: fetch in the backend and pass the data in.
+- Pages navigate with normal full loads, not as a single-page app (SPA).
+- A component that loops forever hangs one renderer until the program restarts.
 
-## ในรีโปนี้
+## In this repository
 
-| โฟลเดอร์ | |
+| Folder | |
 |---|---|
-| `js/` | ส่วนที่ใช้ในโปรเจกต์ Svelte: คำสั่ง, `<Image>`, `<Video>` |
-| `src/` | โปรแกรมเซิร์ฟเวอร์ และไลบรารี Rust ที่มันใช้ |
-| `backends/` | ร้านเดียวกันด้วย Go, Python และ Rust พร้อมเทสต์ |
-| `demo/` | ตัวอย่างแบบฝังใน Rust: `npm install && npm run build && cargo run --release` |
-| `docs/`, `site/` | เอกสาร และเว็บที่สร้างจากเอกสาร: `cd site && npm ci && npm run build` |
-| `bench/` | การวัดทั้งหมด |
+| `js/` | The parts a Svelte project uses: the commands, `<Image>`, `<Video>` |
+| `src/` | The server program and the Rust library it uses |
+| `backends/` | The same shop in Go, Python and Rust, with tests |
+| `demo/` | An example embedded in Rust: `npm install && npm run build && cargo run --release` |
+| `docs/`, `site/` | The documentation and the site built from it: `cd site && npm ci && npm run build` |
+| `bench/` | All the measurements |
 
-ทดสอบด้วย `cargo test --features server` (ต้องมี ffmpeg)
+Test with `cargo test --features server` (needs ffmpeg).
 
-**ออกรุ่นใหม่:** แก้เลขรุ่นใน `package.json` และ `Cargo.toml` ให้ตรงกัน รัน `cargo check` เพื่ออัปเดต `Cargo.lock` แล้ว push ขึ้น `main` ถ้าเทสต์ผ่านครบทุกระบบ GitHub จะสร้าง tag และ release ให้เอง
+**Making a release:** change the version in both `package.json` and `Cargo.toml`, run `cargo check` to update `Cargo.lock`, and push to `main`. When the tests pass on every system, GitHub makes the tag and release.
 
 ## License
 

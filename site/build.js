@@ -8,7 +8,7 @@ import { build, createServer } from 'vite';
 // core.autocrlf=true on Windows checks files out as CRLF; the frontmatter and
 // code samples below are matched line by line against LF.
 const read = (file) => fs.readFileSync(new URL(file, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
-const URL_BASE = 'https://mikedev115.github.io/svelte-isr/';
+const URL_BASE = 'https://svelte-isr.pages.dev/';
 
 await build({ logLevel: 'warn' });
 const manifest = JSON.parse(read('dist/manifest.json'));
@@ -143,6 +143,4 @@ for (const { text, ...doc } of docs) {
 	});
 }
 await vite.close();
-// GitHub Pages would otherwise leave out files that start with _
-fs.writeFileSync(new URL('dist/.nojekyll', import.meta.url), '');
 console.log(`${docs.length + 1} pages, ${fs.statSync(new URL(`dist/${script}`, import.meta.url)).size} B of JavaScript`);

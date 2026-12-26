@@ -1,5 +1,5 @@
-# Builds site/ and puts it on GitHub Pages.
-# Needs Settings > Pages > Source: GitHub Actions, once.
+# Builds site/ and publishes it to Cloudflare Pages, at https://svelte-isr.pages.dev.
+# Needs the repo secret CLOUDFLARE_API_TOKEN, with Cloudflare Pages: Edit.
 name: site
 on:
   push:
@@ -22,18 +22,9 @@ jobs:
         working-directory: site
       - run: npm run build
         working-directory: site
-      - uses: actions/upload-pages-artifact@v5
+      - uses: cloudflare/wrangler-action@v4
         with:
-          path: site/dist
-  deploy:
-    needs: build
-    runs-on: ubuntu-latest
-    permissions:
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
-    steps:
-      - id: deploy
-        uses: actions/deploy-pages@v5
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: f9cb5f30bf5227a367ae2549a11726e7
+          wranglerVersion: "4.177.0"
+          command: pages deploy site/dist --project-name=svelte-isr --branch=main

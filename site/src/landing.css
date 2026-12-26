@@ -135,7 +135,7 @@ button:disabled { opacity: 0.55; cursor: default; }
 .results thead th { font-family: var(--mono); font-size: 0.8rem; font-weight: 500; color: var(--soft); border-bottom: 1px solid var(--ink); }
 .results thead td { border-top: 0; }
 .results [scope='row'] { text-align: left; font-weight: 400; padding-left: 0; font-size: 0.95rem; }
-.results td { font-family: var(--mono); font-size: 0.82rem; color: var(--soft); }
+.results td { font-family: var(--mono); font-size: 0.82rem; color: var(--soft); white-space: nowrap; }
 .results .best { font-weight: 700; color: var(--ink); }
 .results :is(th, td):nth-child(2) { background: var(--tint); }
 

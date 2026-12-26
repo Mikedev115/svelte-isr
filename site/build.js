@@ -108,7 +108,8 @@ const sources = {
 	React: ['../bench/size/react/App.jsx', 'jsx'],
 	Reply: ['src/snippets/reply.http', 'http'],
 	Config: ['src/snippets/vite.config.js', 'js'],
-	Dev: ['src/snippets/dev.sh', 'sh']
+	Dev: ['src/snippets/dev.sh', 'sh'],
+	Article: ['src/snippets/Article.svelte', 'svelte']
 };
 if (read(sources.Tasks[0]) !== read('../bench/size/svelte/App.svelte')) {
 	throw new Error('the page must show the code that bench/size measured');
@@ -129,6 +130,7 @@ write(
 		lines,
 		size: JSON.parse(read('../bench/size/results.json')),
 		shop: JSON.parse(read('../bench/shop/results.json')),
+		long: JSON.parse(read('../bench/docs/results.json')).large,
 		script: gzipSync(read(`dist/${script}`), { level: 9 }).length
 	}),
 	{

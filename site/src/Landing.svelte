@@ -3,7 +3,7 @@
 	import Frame from './Frame.svelte';
 	import coffee from './coffee.json';
 
-	let { docs, code, lines, size, shop, script } = $props();
+	let { docs, code, lines, size, shop, long, script } = $props();
 
 	const ours = shop['svelte-isr'];
 	const next = shop['Next.js'];
@@ -52,6 +52,22 @@
 			cells: values.map((value) => ({ best: value === best, text: cell(key, value, unit) }))
 		};
 	});
+
+	const lazy = ', lazy layout';
+	const reading = [
+		['ข้อความขึ้นจอ (LCP)', 'lcpMs', 'ms'],
+		['ปุ่มกดได้', 'readyMs', 'ms'],
+		['หน้าจอค้าง', 'blockedMs', 'ms'],
+		['JavaScript', 'scriptKB', 'KB'],
+		['รวมทั้งหน้า', 'totalKB', 'KB'],
+		['แรมของ JavaScript', 'heapMB', 'MB']
+	].map(([label, key, unit]) => {
+		const sites = ['svelte-isr', 'Next.js', 'SvelteKit', 'Next.js' + lazy, 'SvelteKit' + lazy];
+		const values = sites.map((site) => long[site][key]);
+		const text = (value) => `${unit === 'MB' ? value.toFixed(1) : number(value)} ${unit}`;
+		return { label, cells: values.map((value) => ({ best: value === Math.min(...values), text: text(value) })) };
+	});
+	const seconds = (ms) => (ms / 1000).toFixed(1);
 
 	const ratio = (bytes.react / bytes.svelte).toFixed(1);
 </script>
@@ -102,6 +118,7 @@
 					<p class="module">web</p>
 					<h3>เรนเดอร์ Svelte เป็นหน้าเว็บ</h3>
 					<p>วางไฟล์ใน <code>web/pages/</code> — ชื่อไฟล์คือชื่อหน้า — แยก CSS กับ JavaScript ตามหน้า ฝัง CSS ที่เล็กให้ในหน้า และบีบอัดทุกอย่างตั้งแต่ตอน build</p>
+					<p>เงินกับวันที่ออกมาถูกตามภาษาด้วย <code>toLocaleString</code> หน้าไหนวนไม่รู้จบก็ถูกหยุดเอง หน้าอื่นไม่ล่มตาม</p>
 				</div>
 				{@render source('Config', 'vite.config.js')}
 			</article>
@@ -125,7 +142,7 @@
 					<li><b>0.4 ms</b><span>ดึงหน้าที่เก็บไว้ เทียบกับ 100 ms ถ้าต้องเรนเดอร์ใหม่</span></li>
 					<li><b>1 ครั้ง</b><span>หลังบ้านถูกถามครั้งเดียว แม้คนเข้าพร้อมกันร้อยคน</span></li>
 					<li><b>60 วิ</b><span>อายุหน้าเริ่มต้น ตั้งได้ด้วย X-Isr-Revalidate</span></li>
-					<li><b>100%</b><span>หน้าเว็บยังเปิดได้ตอนหลังบ้านล่ม</span></li>
+					<li><b>100%</b><span>หน้าเว็บยังเปิดได้ตอนหลังบ้านล่ม — ใส่ <code>cacheDir</code> แล้วเปิดเซิร์ฟเวอร์ใหม่ระหว่างนั้นก็ยังได้</span></li>
 				</ul>
 			</article>
 
@@ -178,6 +195,46 @@
 			</div>
 		</section>
 
+		<section class="wide" id="long">
+			<header class="shead">
+				<p class="tag">Islands · Long</p>
+				<h2>หน้าอ่านยาว ๆ ก็ยังลื่น</h2>
+				<p class="lead">เอกสารหรือบทความมีที่ให้กดไม่กี่จุด — บอกว่าจุดไหนกดได้ด้วย <code>?island</code> เบราว์เซอร์โหลดโค้ดแค่ตรงนั้น ที่เหลือเป็น HTML ล้วน ส่วน <code>&lt;Long&gt;</code> จัดหน้าเฉพาะที่อยู่ใกล้จอ</p>
+			</header>
+			<article class="part">
+				<div class="part-text">
+					<h3>เอกสาร 900 หัวข้อในหน้าเดียว</h3>
+					<p>บนมือถือเน็ตช้า ปุ่มกดได้ใน {seconds(long['svelte-isr'].readyMs)} วินาที — Next.js ใช้ {seconds(long['Next.js'].readyMs)} และ SvelteKit ใช้ {seconds(long.SvelteKit.readyMs)} วินาที</p>
+					<p>ข้อความอยู่ในหน้าครบ ค้นในหน้าและลิงก์ไปหัวข้อใช้ได้ตามปกติ อ่านได้แม้ปิด JavaScript</p>
+					<a href="pages.html">วิธีใช้ islands</a>
+				</div>
+				{@render source('Article', 'web/pages/Article.svelte')}
+			</article>
+			<div class="scroll results-wrap" tabindex="0" role="region" aria-label="ผลวัดหน้าเอกสาร">
+				<table class="results">
+					<thead>
+						<tr>
+							<td></td>
+							<th scope="col">svelte-isr</th>
+							<th scope="col">Next.js</th>
+							<th scope="col">SvelteKit</th>
+							<th scope="col">Next.js + lazy</th>
+							<th scope="col">SvelteKit + lazy</th>
+						</tr>
+					</thead>
+					<tbody>
+						{#each reading as { label, cells } (label)}
+							<tr>
+								<th scope="row">{label}</th>
+								{#each cells as { text, best }, index (index)}<td class={{ best }}>{text}</td>{/each}
+							</tr>
+						{/each}
+					</tbody>
+				</table>
+			</div>
+			<p class="note">วัดด้วยรุ่น 0.2 ค่ากลาง 7 รอบ บนเครื่องที่มีงานอื่นรันอยู่ ให้ดูที่ส่วนต่าง · lazy คือเติม <code>content-visibility</code> ให้เอง ซึ่งทำได้ในทุกเฟรมเวิร์ก · <a href="https://github.com/Mikedev115/svelte-isr/tree/main/bench">วิธีวัดและโค้ดให้รันเอง</a></p>
+		</section>
+
 		<section class="wide" id="isr">
 			<header class="shead">
 				<p class="tag">Isr</p>
@@ -225,7 +282,7 @@
 				</table>
 			</div>
 			<p class="note">
-				SvelteKit ไม่มี ISR ในตัวเมื่อรันบนเซิร์ฟเวอร์เองจึงเรนเดอร์ทุกครั้ง — มันชนะเรื่องรูปกับปุ่มกดได้เพราะทำ AVIF ตั้งแต่ตอน build
+				ตารางนี้วัดด้วยรุ่น 0.1 · SvelteKit ไม่มี ISR ในตัวเมื่อรันบนเซิร์ฟเวอร์เองจึงเรนเดอร์ทุกครั้ง — มันชนะเรื่องรูปกับปุ่มกดได้เพราะทำ AVIF ตั้งแต่ตอน build
 				ส่วนเราเป็น WebP แต่รับรูปที่อัปโหลดทีหลังได้ · <a href="https://github.com/Mikedev115/svelte-isr/tree/main/bench">วิธีวัดทั้งหมดและโค้ดให้รันเอง</a>
 			</p>
 		</section>
@@ -268,11 +325,12 @@
 			</div>
 			<ul class="caveats">
 				<li>svelte-isr ยังรุ่น 0.2 ยังไม่มีเว็บใหญ่ใช้จริง — ลองกับงานเล็กก่อน</li>
-				<li>svelte-isr รันได้ตัวเดียว หน้าที่เก็บอยู่ในแรม ส่วนหลังบ้านมีกี่ตัวก็ได้</li>
+				<li>svelte-isr รันได้ตัวเดียว หน้าที่เก็บอยู่ในแรม (สำรองลงดิสก์ได้) ส่วนหลังบ้านมีกี่ตัวก็ได้</li>
 				<li>เก็บไว้แจกได้เฉพาะหน้าที่ทุกคนเห็นเหมือนกัน — หลังบ้านจะไม่ได้รับ cookie ในหน้าเหล่านั้น</li>
 				<li>ใช้ <code>await</code> ในคอมโพเนนต์ไม่ได้ ดึงข้อมูลในหลังบ้านแล้วส่งมา</li>
 				<li>เปลี่ยนหน้าด้วยการโหลดหน้าใหม่ตามปกติ ไม่ใช่แบบแอปหน้าเดียว (SPA)</li>
-				<li>คอมโพเนนต์ที่วนไม่รู้จบจะทำให้ตัวเรนเดอร์ค้างไปหนึ่งตัวจนกว่าจะเปิดโปรแกรมใหม่</li>
+				<li>ในหน้าที่ใช้ islands ส่วนที่ไม่ได้บอกว่าเป็น island กดไม่ได้</li>
+				<li>ต้องมีเซิร์ฟเวอร์ของตัวเอง ขึ้นโฮสต์ที่รับแต่ไฟล์นิ่ง เช่น Cloudflare Pages ไม่ได้</li>
 			</ul>
 		</section>
 

@@ -9,10 +9,10 @@ summary: โปรแกรมหนึ่งไฟล์กับโฟลเ�
 npm ci && npm run build
 ```
 
-แล้วโหลดโปรแกรมที่ตรงกับเซิร์ฟเวอร์จาก[หน้า Releases](https://github.com/Mikedev115/svelte-isr/releases) เช่น Linux ทั่วไป
+แล้วโหลดโปรแกรม**รุ่นเดียวกับที่ใช้ build** ให้ตรงกับเซิร์ฟเวอร์จาก[หน้า Releases](https://github.com/Mikedev115/svelte-isr/releases) เช่น Linux ทั่วไป
 
 ```sh
-curl -L https://github.com/Mikedev115/svelte-isr/releases/latest/download/svelte-isr-linux-x64.gz | gunzip > svelte-isr
+curl -L https://github.com/Mikedev115/svelte-isr/releases/download/v0.2.1/svelte-isr-linux-x64.gz | gunzip > svelte-isr
 chmod +x svelte-isr
 ```
 
@@ -79,6 +79,14 @@ sudo systemctl enable --now my-shop-web
 ถ้าใช้ `cacheDir` ให้สร้างโฟลเดอร์นั้นแล้วเพิ่มใน `ReadWritePaths` ด้วย
 
 `ProtectSystem` กับ `ReadWritePaths` ทำให้โปรแกรมเขียนได้แค่โฟลเดอร์ `media` ถ้ามีไฟล์อัปโหลดเจาะ ffmpeg ได้ ความเสียหายก็อยู่ในนั้น
+
+## อัปเดตรุ่น
+
+1. ในโปรเจกต์ รันคำสั่ง `npm install` ที่ `svelte-isr build` แสดงเมื่อมีรุ่นใหม่ แล้วอ่าน[ว่าเปลี่ยนอะไรบ้าง](https://github.com/Mikedev115/svelte-isr/blob/main/CHANGELOG.md)
+2. `npm run build` ใหม่
+3. บนเซิร์ฟเวอร์ เปลี่ยนทั้งโปรแกรม `svelte-isr` และ `dist` พร้อมกัน แล้ว `sudo systemctl restart my-shop-web`
+
+ถ้ารุ่นไม่ตรงกัน ทุกหน้าอาจเป็น 500 ส่วน Docker ได้รุ่นที่ตรงกันเองจากไฟล์ข้างล่าง
 
 ## Docker
 

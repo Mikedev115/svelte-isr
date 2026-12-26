@@ -39,6 +39,8 @@ When the data changes, answer `X-Isr-Expire: products` and every page that uses 
 - **CSS/JS** split per page, small CSS inlined, compressed at build time.
 - **Images and video** HEIC, PNG, TIFF and more become WebP at several sizes; video becomes MP4 with ffmpeg.
 - **Everything else passes through** APIs, forms, cookies, redirects, WebSocket.
+- **Money and dates** in the visitor's language with `toLocaleString`, and `<html lang>` for each page.
+- **New versions** `dev` and `build` say when there is one, and how to update. [What changed](CHANGELOG.md)
 
 The server is a single program, written in Rust inside, and you never have to know or install Rust.
 
@@ -83,16 +85,16 @@ The same documentation as one long page of 900 sections, on a busy Windows deskt
 
 | Folder | |
 |---|---|
-| `js/` | The parts a Svelte project uses: the commands, `<Image>`, `<Video>` |
+| `js/` | The parts a Svelte project uses: the commands, islands, `<Long>`, `<Image>`, `<Video>` |
 | `src/` | The server program and the Rust library it uses |
 | `backends/` | The same shop in Go, Python and Rust, with tests |
 | `demo/` | An example embedded in Rust: `npm install && npm run build && cargo run --release` |
 | `docs/`, `site/` | The documentation and the site built from it: `cd site && npm ci && npm run build` |
 | `bench/` | All the measurements |
 
-Test with `cargo test --features server` (needs ffmpeg).
+Test with `cargo test --features server` (needs ffmpeg), `node --test tests/update.js`, and `node test.js` in `backends/`.
 
-**Making a release:** change the version in both `package.json` and `Cargo.toml` and in the link in `docs/1-start.md`, write it down in [CHANGELOG.md](CHANGELOG.md), run `cargo check` to update `Cargo.lock`, and push to `main`. When the tests pass on every system, GitHub makes the tag and release.
+**Making a release:** change the version in both `package.json` and `Cargo.toml` and in the links in `docs/1-start.md` and `docs/6-deploy.md`, write it down in [CHANGELOG.md](CHANGELOG.md), run `cargo check` to update `Cargo.lock`, and push to `main`. When the tests pass on every system, GitHub makes the tag and release.
 
 ## License
 

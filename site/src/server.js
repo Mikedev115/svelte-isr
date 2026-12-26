@@ -2,11 +2,10 @@ import { render } from 'svelte/server';
 import Doc from './Doc.svelte';
 import IsrSim from './IsrSim.svelte';
 import Landing from './Landing.svelte';
-import Bill from './examples/Bill.svelte';
-import Menu from './examples/Menu.svelte';
+import LoadSim from './LoadSim.svelte';
 import Tasks from './examples/Tasks.svelte';
 
-const islands = { Bill, IsrSim, Menu, Tasks };
+const islands = { IsrSim, LoadSim, Tasks };
 
 export const landing = (props) => page(Landing, props);
 export const doc = (props) => page(Doc, props);

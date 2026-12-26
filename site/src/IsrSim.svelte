@@ -11,7 +11,7 @@
 	let next = 0;
 
 	function add(entry) {
-		log = [{ id: next++, now, ...entry }, ...log].slice(0, 5);
+		log = [{ id: next++, now, ...entry }, ...log].slice(0, 20);
 	}
 
 	function visit() {
@@ -42,7 +42,7 @@
 	function changePrice() {
 		price = price === 65 ? 59 : 65;
 		if (page) page.stale = true;
-		add({ event: `เจ้าของร้านแก้ราคาเป็น ${price} บาท แล้วสั่ง revalidate_tag` });
+		add({ event: `เจ้าของร้านแก้ราคาเป็น ${price} บาท แล้วตอบ X-Isr-Refresh: products` });
 	}
 
 	function wait() {
@@ -53,7 +53,7 @@
 	function toggle() {
 		dbUp = !dbUp;
 		failedAt = null;
-		add({ event: dbUp ? 'ฐานข้อมูลกลับมาแล้ว' : 'ฐานข้อมูลล่ม' });
+		add({ event: dbUp ? 'หลังบ้านกลับมาแล้ว' : 'หลังบ้านล่ม' });
 	}
 
 	// something to look at before the first click
@@ -68,7 +68,7 @@
 	<button class="main" onclick={visit}>เปิดหน้าเว็บ</button>
 	<button onclick={changePrice} disabled={!dbUp}>แก้ราคา</button>
 	<button onclick={wait}>รอ 1 นาที</button>
-	<button onclick={toggle} aria-pressed={!dbUp}>{dbUp ? 'ปิดฐานข้อมูล' : 'เปิดฐานข้อมูล'}</button>
+	<button onclick={toggle} aria-pressed={!dbUp}>{dbUp ? 'ปิดหลังบ้าน' : 'เปิดหลังบ้าน'}</button>
 </div>
 
 <table>
@@ -94,8 +94,8 @@
 	</tbody>
 	<tfoot>
 		<tr>
-			<td>ถามฐานข้อมูล {queries.without} ครั้ง</td>
-			<td>ถามฐานข้อมูล {queries.isr} ครั้ง</td>
+			<td>ถามหลังบ้าน {queries.without} ครั้ง</td>
+			<td>ถามหลังบ้าน {queries.isr} ครั้ง</td>
 		</tr>
 	</tfoot>
 </table>

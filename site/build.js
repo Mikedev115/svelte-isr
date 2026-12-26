@@ -5,7 +5,9 @@ import { Marked } from 'marked';
 import { createHighlighter } from 'shiki';
 import { build, createServer } from 'vite';
 
-const read = (file) => fs.readFileSync(new URL(file, import.meta.url), 'utf8');
+// core.autocrlf=true on Windows checks files out as CRLF; the frontmatter and
+// code samples below are matched line by line against LF.
+const read = (file) => fs.readFileSync(new URL(file, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
 const URL_BASE = 'https://mikedev115.github.io/svelte-isr/';
 
 await build({ logLevel: 'warn' });
@@ -15,7 +17,7 @@ fs.rmSync(new URL('dist/manifest.json', import.meta.url));
 
 const highlighter = await createHighlighter({
 	themes: ['github-light-high-contrast', 'github-dark-high-contrast'],
-	langs: ['html', 'ini', 'js', 'json', 'jsx', 'rust', 'sh', 'svelte', 'toml']
+	langs: ['html', 'http', 'ini', 'js', 'json', 'jsx', 'rust', 'sh', 'svelte', 'toml']
 });
 const highlight = (code, lang) =>
 	highlighter
@@ -102,10 +104,11 @@ const vite = await createServer({ server: { middlewareMode: true }, appType: 'cu
 const { landing, doc: page } = await vite.ssrLoadModule('/src/server.js');
 
 const sources = {
-	Bill: ['src/examples/Bill.svelte', 'svelte'],
-	Menu: ['src/examples/Menu.svelte', 'svelte'],
 	Tasks: ['src/examples/Tasks.svelte', 'svelte'],
-	React: ['../bench/size/react/App.jsx', 'jsx']
+	React: ['../bench/size/react/App.jsx', 'jsx'],
+	Reply: ['src/snippets/reply.http', 'http'],
+	Config: ['src/snippets/vite.config.js', 'js'],
+	Dev: ['src/snippets/dev.sh', 'sh']
 };
 if (read(sources.Tasks[0]) !== read('../bench/size/svelte/App.svelte')) {
 	throw new Error('the page must show the code that bench/size measured');
@@ -129,8 +132,8 @@ write(
 		script: gzipSync(read(`dist/${script}`), { level: 9 }).length
 	}),
 	{
-		title: 'svelte-isr: Svelte ที่เสิร์ฟจาก Rust',
-		description: 'เขียนน้อยกว่า ส่งน้อยกว่า หน้า Svelte ที่เรนเดอร์จาก Rust เก็บหน้าไว้แจก และแปลงรูปกับวิดีโอให้เอง'
+		title: 'svelte-isr — หน้า Svelte ที่โหลดไวขึ้น',
+		description: 'ไลบรารีสำหรับ Svelte โดยตรง — เรนเดอร์หน้าเป็น HTML เก็บไว้แจกแบบ ISR แปลงรูปกับวิดีโอให้ ส่ง JavaScript แค่ 17 KB ต่อหน้า ไม่ต้องใช้ SvelteKit หรือ Node ตอนรัน'
 	}
 );
 for (const { text, ...doc } of docs) {

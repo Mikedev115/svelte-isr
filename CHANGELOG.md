@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.1
+
+- `svelte-isr dev` and `svelte-isr build` say when there is a newer version, and how to get it. They ask GitHub once a day in each project, send nothing about you, and never install anything. They do not ask in CI or without a terminal, and `svelte-isr start` never does. `NO_UPDATE_NOTIFIER=1` turns it off.
+
 ## 0.2.0
 
 ### Faster long pages

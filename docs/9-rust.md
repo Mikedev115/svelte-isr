@@ -65,6 +65,8 @@ npx svelte-isr build
 cargo run
 ```
 
+เมื่อมีรุ่นใหม่ `npx svelte-isr build` จะบอก ให้อัปเดตสองที่พร้อมกัน เพราะหน้าบ้านกับไลบรารี Rust ต้องเป็นรุ่นเดียวกัน คือคำสั่ง `npm install` ที่มันแสดง และ `cargo update -p svelte-isr`
+
 `IsrLayer` ตัด cookie, `Authorization`, header และ query ที่ไม่ได้ระบุไว้ออกก่อนถึงโค้ดของคุณ แต่**ไม่ตัด request extension** (ข้อมูลที่ middleware แนบมา) อย่าอ่านผู้ใช้จาก `Extension` ใน route ที่เก็บหน้า
 
 ## รับรูปและวิดีโอ

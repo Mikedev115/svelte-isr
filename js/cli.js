@@ -1,22 +1,27 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
 import { binary } from './binary.js';
+import { lookForUpdate } from './update.js';
 
 const commands = {
 	/** Shows changes as soon as a file is saved. */
 	async dev() {
+		const showUpdate = lookForUpdate();
 		const { createServer } = await import('vite');
 		const server = await createServer();
 		await server.listen();
 		server.printUrls();
 		server.bindCLIShortcuts({ print: true });
+		await showUpdate(5000);
 	},
 
 	/** Makes `dist/`. */
 	async build() {
+		const showUpdate = lookForUpdate();
 		const { build } = await import('vite');
 		await build({ mode: 'client' });
 		await build({ mode: 'server' });
+		await showUpdate();
 	},
 
 	/** Serves `dist/`, as on a real server. */

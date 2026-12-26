@@ -1,6 +1,6 @@
 {
 	"name": "svelte-isr",
-	"version": "0.2.0",
+	"version": "0.2.1",
 	"description": "Svelte pages with ISR, images and video for a backend in any language",
 	"repository": "github:Mikedev115/svelte-isr",
 	"license": "MIT",

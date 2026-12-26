@@ -1,14 +1,15 @@
 <script>
 	import { onDestroy } from 'svelte';
 
-	// ตัวเลขจาก bench/shop/results.json: wrk 64 การเชื่อมต่อ 8 วินาที บน 1 คอร์
+	// ปัดจาก bench/shop/results.json: wrk 64 การเชื่อมต่อ บน 1 คอร์
+	// SvelteKit ถามหลังบ้านทุกคำขอ จึงเป็น rate × 8 วินาที
 	const SECONDS = 8;
 	const OUTAGE_AT = 4;
 	const RUN_MS = 2600;
 	const lanes = [
-		{ key: 'ours', name: 'svelte-isr', kind: 'มี ISR', rate: 32201, queries: 3, p99: '1.5 ms', memory: 48, survives: true },
-		{ key: 'next', name: 'Next.js', kind: 'มี ISR', rate: 1049, queries: 3, p99: '356 ms', memory: 167, survives: true },
-		{ key: 'kit', name: 'SvelteKit', kind: 'ไม่มี ISR', rate: 437, queries: 6098, p99: '155 ms', memory: 173, survives: false }
+		{ key: 'ours', name: 'svelte-isr', kind: 'มี ISR', rate: 12000, queries: 3, p99: '~21 ms', memory: 27, survives: true },
+		{ key: 'next', name: 'Next.js', kind: 'มี ISR', rate: 400, queries: 3, p99: '~640 ms', memory: 256, survives: true },
+		{ key: 'kit', name: 'SvelteKit', kind: 'ไม่มี ISR', rate: 410, queries: 410 * SECONDS, p99: '~530 ms', memory: 232, survives: false }
 	];
 	const topRate = Math.max(...lanes.map((lane) => lane.rate));
 	const mostQueries = Math.max(...lanes.map((lane) => lane.queries));

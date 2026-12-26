@@ -10,6 +10,8 @@
 	const kit = shop['SvelteKit'];
 
 	const number = (value) => Math.round(value).toLocaleString('en-US');
+	// ค่าที่แกว่งตามงานอื่นบนเครื่อง จึงบอกแค่สองหลัก
+	const rough = (value) => `~${number(Number(value.toPrecision(2)))}`;
 	const kb = (bytes) => (bytes / 1000).toFixed(1);
 	const names = { svelte: 'Svelte', vue: 'Vue', react: 'React' };
 	const bytes = Object.fromEntries(size.map((row) => [row.name, row.bytes]));
@@ -18,8 +20,8 @@
 	const spec = [
 		['ออกแบบสำหรับ', 'Svelte 5'],
 		['JavaScript', `${ours.scriptKB} KB (gzip ทั้งหน้า)`],
-		['หนึ่งคอร์', `${number(ours.requestsPerSecondOneCore)} ครั้ง/วินาที`],
-		['คนช้าสุด 1%', `${ours.p99ms.toFixed(1)} ms`],
+		['หนึ่งคอร์', `${rough(ours.requestsPerSecondOneCore)} ครั้ง/วินาที`],
+		['คนช้าสุด 1%', `${rough(ours.p99ms)} ms`],
 		['แรมหลังรับโหลด', `${ours.memoryMB} MB`],
 		['ใบอนุญาต', 'MIT']
 	];
@@ -27,7 +29,7 @@
 	const cell = (key, value, unit) => {
 		if (key === 'okInOutage') return `${Math.round(value * 100)}%`;
 		if (key.endsWith('KB')) return `${value.toFixed(1)} KB`;
-		if (key === 'p99ms') return `${value < 10 ? value.toFixed(1) : number(value)} ms`;
+		if (key === 'p99ms' || key.startsWith('requestsPerSecond')) return `${rough(value)} ${unit}`;
 		return `${number(value)} ${unit}`;
 	};
 
@@ -41,7 +43,7 @@
 		['ครั้ง/วินาที · 4 คอร์', 'requestsPerSecond', 'ครั้ง', 'high'],
 		['คนช้าสุด 1% (p99)', 'p99ms', 'ms', 'low'],
 		['แรมหลังรับโหลด', 'memoryMB', 'MB', 'low'],
-		['ถามหลังบ้าน · ยิงโหลด 8 วินาที', 'queries', 'ครั้ง', 'low'],
+		['ถามหลังบ้าน · ยิงโหลด 13 วินาที', 'queries', 'ครั้ง', 'low'],
 		['ถามหลังบ้าน · 100 คนพร้อมกัน', 'crowdQueries', 'ครั้ง', 'low'],
 		['เปิดได้ตอนหลังบ้านล่ม', 'okInOutage', '', 'high']
 	].map(([label, key, unit, better]) => {
@@ -252,7 +254,7 @@
 				<p class="lead">สมมติว่ามีคน 64 คนเปิดหน้าเดิมรัว ๆ พร้อมกัน 8 วินาที บนเซิร์ฟเวอร์ 1 คอร์ — กดยิงโหลดดูว่าถามหลังบ้านกี่ครั้ง ใครตอบทัน และลองปิดหลังบ้านกลางทางว่าใครรอด</p>
 			</header>
 			<div class="sim" data-island="LoadSim"></div>
-			<p class="note">ตัวเลขความเร็ว ครั้งที่ถามหลังบ้าน และผลตอนหลังบ้านล่ม มาจาก bench/shop (wrk 64 การเชื่อมต่อ 8 วินาที · 1 คอร์) หน้านี้จำลองจากการวัด ไม่ได้ยิงโหลดจริงในเบราว์เซอร์ · <a href="https://github.com/Mikedev115/svelte-isr/tree/main/bench">วิธีวัดและโค้ดให้รันเอง</a></p>
+			<p class="note">ตัวเลขความเร็ว ครั้งที่ถามหลังบ้าน และผลตอนหลังบ้านล่ม มาจาก bench/shop (wrk 64 การเชื่อมต่อ · 1 คอร์) ความเร็วเป็นค่าคร่าว ๆ เพราะตอนวัดเครื่องมีงานอื่น หน้านี้จำลองจากการวัด ไม่ได้ยิงโหลดจริงในเบราว์เซอร์ · <a href="https://github.com/Mikedev115/svelte-isr/tree/main/bench">วิธีวัดและโค้ดให้รันเอง</a></p>
 		</section>
 
 		<section class="wide" id="measured">
@@ -282,7 +284,7 @@
 				</table>
 			</div>
 			<p class="note">
-				ตารางนี้วัดด้วยรุ่น 0.1 · SvelteKit ไม่มี ISR ในตัวเมื่อรันบนเซิร์ฟเวอร์เองจึงเรนเดอร์ทุกครั้ง — มันชนะเรื่องรูปกับปุ่มกดได้เพราะทำ AVIF ตั้งแต่ตอน build
+				วัดด้วยรุ่น 0.2.1 ค่ากลางจาก 7 รอบ · ช่องที่มี ~ เป็นค่าคร่าว ๆ เพราะตอนวัดมีงานอื่นใช้ซีพียูเกือบเต็ม แต่เราเร็วกว่าอีกสองตัวครบทุกรอบ · SvelteKit ไม่มี ISR ในตัวเมื่อรันบนเซิร์ฟเวอร์เองจึงเรนเดอร์ทุกครั้ง — มันชนะเรื่องภาพขึ้นจอกับขนาดหน้า รูปเล็กกว่าเพราะทำ AVIF ตั้งแต่ตอน build
 				ส่วนเราเป็น WebP แต่รับรูปที่อัปโหลดทีหลังได้ · <a href="https://github.com/Mikedev115/svelte-isr/tree/main/bench">วิธีวัดทั้งหมดและโค้ดให้รันเอง</a>
 			</p>
 		</section>

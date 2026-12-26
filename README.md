@@ -46,19 +46,20 @@ The server is a single program, written in Rust inside, and you never have to kn
 
 ## Numbers
 
-A shop with 12 products on one page, on a 4-core machine. [How it was measured and what to watch for](bench/README.md)
+A shop with 12 products on one page, in a Linux container with 4 cores on a busy computer, median of 7 rounds. [How it was measured and what to watch for](bench/README.md)
 
-| | svelte-isr | Next.js 16 | SvelteKit 3 |
+| | svelte-isr 0.2.1 | Next.js 16 | SvelteKit 3 |
 |---|---|---|---|
-| Largest image on screen (slow mobile) | **1,116 ms** | 1,524 ms | 1,172 ms |
-| Button ready | 806 ms | 2,203 ms | **632 ms** |
+| Largest image on screen (slow mobile) | 1,324 ms | 1,776 ms | **1,252 ms** |
+| Button ready | 826 ms | 2,504 ms | **770 ms** |
 | JavaScript | **17 KB** | 145 KB | 38 KB |
 | Whole page | 327 KB | 453 KB | **266 KB** |
-| Requests per second on 1 core | **32,201** | 1,049 | 437 |
+| Memory after the load | **27 MB** | 256 MB | 232 MB |
+| Requests per second on 1 core, roughly | **12,000** | 400 | 410 |
 
 SvelteKit has no built-in ISR when it runs on your own server, so it renders every time.
 
-This table is from version 0.1 and has not been measured again. Version 0.2 is about long pages.
+The requests per second are only a rough figure: other work took the processor, and svelte-isr went from 8,300 to 26,600 between rounds. It was ahead of the other two in all 7.
 
 The same documentation as one long page of 900 sections, on a busy Windows desktop, median of 7 rounds:
 

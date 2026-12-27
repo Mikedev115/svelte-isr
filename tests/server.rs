@@ -558,6 +558,75 @@ async fn scripts_find_what_browsers_have() {
     }
 }
 
+/// In a long page a button works while the rest is still on its way, so the
+/// scripts of islands come before the page. Those of other pages need all of it.
+#[tokio::test]
+async fn islands_get_their_scripts_first() {
+    let files = tempfile::tempdir().unwrap();
+    let dist = files.path();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    write_dist(dist, &format!("http://{}", listener.local_addr().unwrap()));
+    let backend = Router::new().fallback(async |uri: Uri| {
+        let name = uri.path().trim_start_matches('/').to_owned();
+        ([("x-svelte-page", name)], Json(json!({ "text": "</script>" })))
+    });
+    tokio::spawn(async move { axum::serve(listener, backend).await });
+    fs::write(
+        dist.join("client/.vite/manifest.json"),
+        r#"{
+            "home": {"name": "Home", "file": "assets/Home.js", "isEntry": true},
+            "waker": {"name": "islands", "file": "assets/islands.js", "isEntry": true},
+            "cart": {"name": "island-Cart-1", "file": "assets/Cart.js", "isEntry": true},
+            "map": {"name": "island-Map-2", "file": "assets/Map.js", "isEntry": true}
+        }"#,
+    )
+    .unwrap();
+    fs::write(
+        dist.join("client/.vite/styles.json"),
+        r#"{
+            "doc": {"name": "Doc", "file": "assets/Doc.js", "isEntry": true},
+            "still": {"name": "Still", "file": "assets/Still.js", "isEntry": true}
+        }"#,
+    )
+    .unwrap();
+    fs::write(
+        dist.join("server/server.js"),
+        "globalThis.svelteIsrRender = (name) => JSON.stringify([
+            '<title>' + name + '</title>',
+            '<p>all</p>',
+            name === 'Doc' ? [['Cart-1', 'load'], ['Map-2', 'visible']] : [],
+        ]);",
+    )
+    .unwrap();
+    let site = run(files, &[]);
+    let place = |html: &str, part: &str| {
+        html.find(part).unwrap_or_else(|| panic!("there is no {part} in {html}"))
+    };
+
+    let doc = site.get("/Doc").await;
+    let order = [
+        "<title>Doc</title>",
+        // before the script that reads it
+        r#"<script type="application/json" id="islands">{"Map-2":"/assets/Map.js"}</script>"#,
+        r#"<script type="module" async src="/assets/Cart.js"></script>"#,
+        "</head>",
+        "<div id=\"app\"><p>all</p></div>\n</body>",
+    ];
+    assert!(order.map(|part| place(doc.text(), part)).is_sorted(), "{}", doc.text());
+    assert_eq!(doc.text().matches("<script").count(), 2);
+
+    assert!(!site.get("/Still").await.text().contains("<script"));
+
+    let home = site.get("/Home").await;
+    let order = [
+        "</head>",
+        "<p>all</p></div>",
+        r#"id="props">{"text":"\u003c/script>"}</script>"#,
+        r#"<script type="module" async src="/assets/Home.js"></script>"#,
+    ];
+    assert!(order.map(|part| place(home.text(), part)).is_sorted(), "{}", home.text());
+}
+
 #[tokio::test]
 async fn each_page_can_have_its_own_language() {
     let backend = Router::new().route(

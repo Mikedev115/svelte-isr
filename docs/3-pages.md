@@ -105,11 +105,23 @@ CSS ที่ใช้ทั้งเว็บให้ import ในคอม�
 
 | | |
 |---|---|
-| `?island` | กดได้ทันทีที่หน้าขึ้น |
+| `?island` | กดได้ทันทีที่ส่วนนั้นขึ้นจอ แม้ท้ายหน้ายังโหลดไม่จบ |
 | `?island=visible` | โหลดโค้ดเมื่อเลื่อนมาใกล้ |
 | ไม่ใส่ | เป็น HTML เฉยๆ `onclick` และ `$effect` **ไม่ทำงาน** |
 
 ข้อมูลที่ส่งเข้า island ไปถึงเบราว์เซอร์เป็น JSON จึงส่งฟังก์ชัน เนื้อหาระหว่างแท็ก หรือ `bind:` ไม่ได้ และ `getContext` ข้าม island ไม่ได้ ถ้าหลาย island ต้องรู้เรื่องกัน ใช้ `$state` ในไฟล์ `.svelte.js` ร่วมกัน
+
+island อาจเริ่มทำงานก่อนท้ายหน้าจะมาถึง ถ้าต้องหาของที่อยู่นอกตัวมันเอง เช่น สารบัญที่รวมหัวข้อทั้งหน้า ให้รอหน้ามาครบก่อน
+
+```js
+$effect(() => {
+	const fill = () => {
+		titles = [...document.querySelectorAll('h2')].map((title) => title.textContent);
+	};
+	if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', fill, { once: true });
+	else fill();
+});
+```
 
 หน้าที่ไม่มี `islands = true` ทำงานเหมือนเดิม ใช้ `?island` ในนั้นได้ ไม่มีผลอะไร จึงใช้คอมโพเนนต์ร่วมกันได้ทุกหน้า
 

@@ -167,9 +167,9 @@ impl Web {
         let page = self.built.pages.get(name);
         let head_tags = page.map_or("", |page| page.head.as_str());
         if page.is_some_and(|page| page.islands) {
-            let (preload, scripts) = self.built.wake(&islands)?;
+            let wake = self.built.wake(&islands)?;
             return Ok(format!(
-                "{start}{head}\n{head_tags}{preload}{middle}<div id=\"app\">{body}</div>{scripts}{end}"
+                "{start}{head}\n{head_tags}{wake}{middle}<div id=\"app\">{body}</div>{end}"
             ));
         }
         let scripts = page.map_or("", |page| page.scripts.as_str());
@@ -177,7 +177,7 @@ impl Web {
         let data = props.replace('<', "\\u003c");
         Ok(format!(
             "{start}{head}\n{head_tags}{middle}<div id=\"app\">{body}</div>\n\
-             <script type=\"application/json\" id=\"props\">{data}</script>{scripts}{end}"
+             <script type=\"application/json\" id=\"props\">{data}</script>\n{scripts}{end}"
         ))
     }
 }
@@ -335,7 +335,7 @@ struct Built {
 struct PageFiles {
     /// Tags for `<head>`.
     head: String,
-    /// Tags for the end of `<body>`.
+    /// Tags for the end of `<body>`, for a page that is interactive as a whole.
     scripts: String,
     /// Only its islands get scripts, see js/islands.js.
     islands: bool,
@@ -390,11 +390,11 @@ impl Built {
         Ok(built)
     }
 
-    /// Tags for `<head>` and for the end of `<body>` that wake these islands. A
-    /// page without islands needs no script at all.
-    fn wake(&self, islands: &[UsedIsland]) -> Result<(String, String), Error> {
+    /// Tags for `<head>` that wake these islands while the page is still arriving,
+    /// see js/islands.js. A page without islands needs no script at all.
+    fn wake(&self, islands: &[UsedIsland]) -> Result<String, Error> {
         if islands.is_empty() {
-            return Ok(Default::default());
+            return Ok(String::new());
         }
         let mut late = serde_json::Map::new();
         let mut early: Vec<&String> = Vec::new();
@@ -420,13 +420,15 @@ impl Built {
             start = script(waker.ok_or_else(|| Error("the islands were not built".into()))?);
             early.extend(&self.waker);
         }
-        let head = early.into_iter().map(|file| preload(file)).collect();
+        let mut head: String = early.into_iter().map(|file| preload(file)).collect();
         if !late.is_empty() {
+            // before the scripts, which look for it at once
             let list = serde_json::Value::Object(late).to_string().replace('<', "\\u003c");
-            let id = "type=\"application/json\" id=\"islands\"";
-            start = format!("\n<script {id}>{list}</script>{start}");
+            head += "<script type=\"application/json\" id=\"islands\">";
+            head += &list;
+            head += "</script>\n";
         }
-        Ok((head, start))
+        Ok(head + &start)
     }
 }
 
@@ -451,7 +453,7 @@ fn preload(file: &str) -> String {
 
 /// `async`, so that nothing else waits for it. It comes after all it needs.
 fn script(file: &str) -> String {
-    format!("\n<script type=\"module\" async src=\"/{file}\"></script>")
+    format!("<script type=\"module\" async src=\"/{file}\"></script>\n")
 }
 
 /// Small styles go into the page itself: a browser shows nothing until it has
@@ -519,7 +521,7 @@ mod tests {
         );
         assert_eq!(
             home.scripts,
-            "\n<script type=\"module\" async src=\"/assets/Home.js\"></script>"
+            "<script type=\"module\" async src=\"/assets/Home.js\"></script>\n"
         );
         let shop = &built.pages["Shop"].head;
         assert!(shop.starts_with(
@@ -555,17 +557,21 @@ mod tests {
         let built = Built::new(manifest, styles, |file| Ok(file.into())).unwrap();
         let doc = &built.pages["Doc"];
         assert!(doc.islands && doc.head == "<style>assets/Cart.css</style>\n", "{}", doc.head);
-        assert_eq!(built.wake(&[]).unwrap(), Default::default());
+        assert_eq!(built.wake(&[]).unwrap(), "");
 
         let used = |name: &str, when: &str| UsedIsland(name.into(), when.into());
-        let (head, scripts) =
-            built.wake(&[used("Cart-1", "load"), used("Map-2", "visible")]).unwrap();
-        assert_eq!(head.matches("svelte.js").count(), 1);
-        assert!(!head.contains("islands.js") && head.contains("Cart.js"), "{head}");
-        assert!(!head.contains("Map.js") && scripts.contains(r#"{"Map-2":"/assets/Map.js"}"#));
-        assert!(scripts.ends_with("async src=\"/assets/Cart.js\"></script>"), "{scripts}");
-        let (head, scripts) = built.wake(&[used("Map-2", "visible")]).unwrap();
-        assert!(head.contains("islands.js") && scripts.contains("src=\"/assets/islands.js\""));
+        let head = built.wake(&[used("Cart-1", "load"), used("Map-2", "visible")]).unwrap();
+        // the list is there before the script that reads it
+        assert_eq!(
+            head,
+            "<link rel=\"modulepreload\" href=\"/assets/Cart.js\">\n\
+             <link rel=\"modulepreload\" href=\"/assets/svelte.js\">\n\
+             <script type=\"application/json\" id=\"islands\">{\"Map-2\":\"/assets/Map.js\"}</script>\n\
+             <script type=\"module\" async src=\"/assets/Cart.js\"></script>\n"
+        );
+        let head = built.wake(&[used("Map-2", "visible")]).unwrap();
+        assert!(head.ends_with("async src=\"/assets/islands.js\"></script>\n"), "{head}");
+        assert_eq!(head.matches("Map.js").count(), 1);
         assert!(built.wake(&[used("Old-3", "load")]).is_err());
     }
 

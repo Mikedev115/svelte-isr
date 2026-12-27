@@ -35,8 +35,9 @@ export function islands(found) {
 			}
 			const file = await this.resolve(source, importer, { skipSelf: true });
 			if (!file) return null;
-			// without `.svelte`, or the Svelte compiler would take it for a component
-			const base = file.id.replace(/\.svelte$/, '');
+			// without `.svelte`, or the Svelte compiler would take it for a component, and
+			// without the first `/` of Linux and macOS: Vite makes one of two in a URL
+			const base = file.id.replace(/\.svelte$/, '').replace(/^\//, '');
 			found?.(key(file.id), `${PREFIX}wake/${base}`);
 			// in the browser it is an ordinary component
 			return options?.ssr ? `\0${PREFIX}island/${when}/${base}` : file;
@@ -45,7 +46,7 @@ export function islands(found) {
 		load(id) {
 			const [, kind, when, base] = /^\0virtual:svelte-isr\/(island|wake)\/(?:(load|visible)\/)?(.+)$/.exec(id) ?? [];
 			if (!kind) return null;
-			const file = `${base}.svelte`;
+			const file = `${/^[a-z]:/i.test(base) ? '' : '/'}${base}.svelte`;
 			const component = JSON.stringify(file);
 			const name = JSON.stringify(key(file));
 			if (kind === 'wake') {

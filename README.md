@@ -35,7 +35,7 @@ When the data changes, answer `X-Isr-Expire: products` and every page that uses 
 
 - **`svelte-isr dev`** saves a file and the page changes at once.
 - **ISR** a hundred people arrive at once, the backend is asked once, and the page still opens when the backend is down.
-- **Long pages stay fast** mark the parts people click with `?island`: the browser gets scripts for those only, and `<Long>` lays out what is near the screen.
+- **Long pages stay fast** mark the parts people click with `?island`: the browser gets scripts for those only, each works as soon as it is there, and `<Long>` lays out what is near the screen.
 - **CSS/JS** split per page, small CSS inlined, compressed at build time.
 - **Images and video** HEIC, PNG, TIFF and more become WebP and AVIF at several sizes; video becomes MP4 with ffmpeg. It happens on the server, in a queue with limits, so uploads that arrive together do not use up the memory. [Use all of it, a part, or none](#images-and-video-as-much-as-you-want).
 - **Everything else passes through** APIs, forms, cookies, redirects, WebSocket.
@@ -91,6 +91,15 @@ A shop with 12 products on one page, in a Linux container with 4 cores on a busy
 | Memory after the load | **27 MB** | 256 MB | 232 MB |
 | Requests per second on 1 core, roughly | **12,000** | 400 | 410 |
 
+In that table SvelteKit shows its images first, because it had AVIF and 0.2.1 did not. Since 0.3 photos get AVIF here too, also the ones that visitors upload, and **svelte-isr shows them first, in all 12 of 12 rounds**:
+
+| | svelte-isr with AVIF | svelte-isr 0.2.1 | SvelteKit 3 |
+|---|---|---|---|
+| Largest image on screen (slow mobile) | **924 ms** | 1,228 ms | 1,256 ms |
+| Whole page | **220 KB** | 327 KB | 266 KB |
+
+Median of 12 rounds that took turns, after the AVIF files were made; until then a photo is WebP, as in 0.2.1. The button was ready at about the same time as in 0.2.1. Next.js and the rows about load were not measured again. [Details](bench/README.md)
+
 SvelteKit has no built-in ISR when it runs on your own server, so it renders every time.
 
 The requests per second are only a rough figure: other work took the processor, and svelte-isr went from 8,300 to 26,600 between rounds. It was ahead of the other two in all 7.
@@ -129,7 +138,7 @@ The same documentation as one long page of 900 sections, on a busy Windows deskt
 | `docs/`, `site/` | The documentation and the site built from it: `cd site && npm ci && npm run build` |
 | `bench/` | All the measurements |
 
-Test with `cargo test --features server` (needs ffmpeg), `node --test tests/update.js`, and `node test.js` in `backends/`.
+Test with `cargo test --features server` (needs ffmpeg), `node --test tests/update.js tests/islands.js` (needs Chrome), and `node test.js` in `backends/`.
 
 **Making a release:** change the version in both `package.json` and `Cargo.toml` and in the links in `docs/1-start.md` and `docs/6-deploy.md`, write it down in [CHANGELOG.md](CHANGELOG.md), run `cargo check` to update `Cargo.lock`, and push to `main`. When the tests pass on every system, GitHub makes the tag and release.
 

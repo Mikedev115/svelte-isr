@@ -69,7 +69,12 @@ for (const name of chosen.length ? chosen : Object.keys(commands)) {
 		if (!dev) {
 			const scripts = [...home.text.matchAll(/<script type="module" async src="([^"]+)"/g)];
 			check(scripts.length === 1 && scripts[0][1].includes('island-Search'), 'and its script');
+			check(scripts[0].index < home.text.indexOf('<div id="app">'), 'before the page, to work while it arrives');
 			check((await fetch(SITE + scripts[0][1])).headers.get('cache-control').includes('immutable'), 'for good');
+		} else {
+			const scripts = [...home.text.matchAll(/<script type="module"[^>]* src="([^"]+)"/g)].map(([, src]) => src);
+			check(scripts.some((src) => src.includes('/wake/')), 'and its script');
+			for (const src of scripts) check((await fetch(SITE + src)).status === 200, `which is there: ${src}`);
 		}
 
 		const product = (await get('/product/2')).text;

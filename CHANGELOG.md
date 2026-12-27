@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **Buttons in long pages work sooner.** The scripts of islands are now in `<head>`, so an island works while the rest of the page is still on its way. Before, it waited for the end of the page. Pages without `islands = true` did not change.
+- **To know when upgrading:** an `?island` may now start before the end of the page is there. One that looks for things outside itself, such as a list of all headings, has to wait for `DOMContentLoaded` first: [how](docs/3-pages.md). Build again: the server program and `dist` belong together.
+- **Islands work in `svelte-isr dev` on Linux and macOS.** Their scripts were not found there (a 500 in the console), so nothing in an `?island` reacted. Windows, and `svelte-isr start` on every system, were not affected.
+
 ## 0.3.0
 
 - **AVIF for photos.** They show as WebP at once, as before, and get AVIF files in the background: about 40% smaller at the same quality. Browsers that cannot read AVIF still get WebP. Photos that are already stored get theirs when a page shows them. Logos, screenshots and animations stay WebP.

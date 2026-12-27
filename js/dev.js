@@ -26,7 +26,7 @@ const INSTRUCTIONS = ['x-isr-expire', 'x-isr-refresh', 'x-isr-tags', 'x-isr-reva
  * Does in Vite what the real server does, so that saving a file updates the page
  * at once. Nothing is kept here: every request asks the backend.
  */
-export function dev({ backend = '', cache, query, headers: shared, media, template, pages, found }) {
+export function dev({ backend = '', cache, query, headers: shared, media, mediaOff, template, pages, found }) {
 	backend = new URL(process.env.BACKEND || backend);
 	const kept = cache.map((path) => {
 		const parts = path.split(/(\{\*?\w+\})/).map((part) => {
@@ -83,7 +83,7 @@ export function dev({ backend = '', cache, query, headers: shared, media, templa
 		},
 
 		configureServer(vite) {
-			const native = media && lazy(() => startMedia(media, vite));
+			const native = media && lazy(() => startMedia(media, mediaOff, vite));
 
 			async function render(answer, request, response) {
 				const name = answer.headers['x-svelte-page'];
@@ -187,7 +187,7 @@ function lazy(start) {
 }
 
 /** Images and videos need the real program. It starts when they are first used. */
-async function startMedia(folder, vite) {
+async function startMedia(folder, off, vite) {
 	const port = await new Promise((resolve) => {
 		const server = net.createServer().listen(0, '127.0.0.1', () => {
 			const { port } = server.address();
@@ -200,6 +200,7 @@ async function startMedia(folder, vite) {
 			...process.env,
 			ADDRESS: `127.0.0.1:${port}`,
 			MEDIA_DIR: process.env.MEDIA_DIR || folder,
+			MEDIA_OFF: process.env.MEDIA_OFF || off.join(),
 			SVELTE_ISR_MEDIA_ONLY: '1',
 			// this port is for this machine only, but findMedia below needs one
 			SVELTE_ISR_TOKEN: process.env.SVELTE_ISR_TOKEN || 'dev'

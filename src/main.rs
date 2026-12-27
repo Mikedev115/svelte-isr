@@ -21,7 +21,10 @@ use axum::{
     handler::Handler,
     http::{
         HeaderMap, HeaderName, HeaderValue, StatusCode, Uri,
-        header::{self, AUTHORIZATION, CACHE_CONTROL, CONNECTION, CONTENT_LANGUAGE, HOST, UPGRADE},
+        header::{
+            self, AUTHORIZATION, CACHE_CONTROL, CONNECTION, CONTENT_LANGUAGE, HOST, RETRY_AFTER,
+            UPGRADE,
+        },
     },
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -58,6 +61,7 @@ struct Settings {
     query: Vec<String>,
     headers: Vec<String>,
     media: Option<PathBuf>,
+    media_off: Vec<String>,
     cache_dir: Option<PathBuf>,
 }
 
@@ -116,7 +120,27 @@ async fn run() -> Result<(), Error> {
     let media = match var("MEDIA_DIR").map(PathBuf::from).or(settings.media.clone()) {
         Some(dir) => {
             let pages = isr.clone();
-            let config = media::Config::new(dir).on_change(move |tag| pages.revalidate_tag(tag));
+            let mut config =
+                media::Config::new(dir).on_change(move |tag| pages.revalidate_tag(tag));
+            let off = match var("MEDIA_OFF") {
+                Some(names) => names.split(',').map(|name| name.trim().to_owned()).collect(),
+                None => settings.media_off.clone(),
+            };
+            for name in off {
+                match name.as_str() {
+                    "video" => config.video = false,
+                    "avif" => config.avif = false,
+                    "av1" => config.av1 = false,
+                    _ => Err(format!("MEDIA_OFF {name}: write video, avif or av1"))?,
+                }
+            }
+            if let Some(jobs) = var("MEDIA_JOBS") {
+                let wrong = |_| format!("MEDIA_JOBS {jobs}: write a number, such as 2");
+                config.image_jobs = jobs.parse().map_err(wrong)?;
+            }
+            if let Some(time) = var("MEDIA_WAIT") {
+                config.max_wait = seconds("MEDIA_WAIT", &time, 30)?;
+            }
             Some(Media::with_config(config).await?)
         }
         None => None,
@@ -129,10 +153,8 @@ async fn run() -> Result<(), Error> {
             let wrong = |_| format!("ENGINES {engines}: write a number, such as 2");
             config.engines = engines.parse().map_err(wrong)?;
         }
-        if let Some(seconds) = var("RENDER_TIMEOUT") {
-            let time = seconds.parse().ok().and_then(|time| Duration::try_from_secs_f64(time).ok());
-            config.render_timeout =
-                time.ok_or_else(|| format!("RENDER_TIMEOUT {seconds}: write seconds, such as 10"))?;
+        if let Some(time) = var("RENDER_TIMEOUT") {
+            config.render_timeout = seconds("RENDER_TIMEOUT", &time, 10)?;
         }
         let web = Web::with_config(&dist, config)?;
         router = pages(&dist, &settings, &backend, web, isr.clone(), media.clone())?;
@@ -151,6 +173,11 @@ async fn run() -> Result<(), Error> {
     let service = router.into_make_service_with_connect_info::<SocketAddr>();
     axum::serve(listener, service).with_graceful_shutdown(shutdown()).await?;
     Ok(())
+}
+
+fn seconds(name: &str, value: &str, example: u32) -> Result<Duration, String> {
+    let time = value.parse().ok().and_then(|time| Duration::try_from_secs_f64(time).ok());
+    time.ok_or_else(|| format!("{name} {value}: write seconds, such as {example}"))
 }
 
 /// Unlike `println!`, does not stop the server when nobody reads its output.
@@ -556,10 +583,14 @@ impl Control {
 }
 
 fn refused(error: media::Error) -> Response {
-    if error.status().is_server_error() {
+    if error.status().is_server_error() && !matches!(error, media::Error::Busy) {
         tracing::error!("media: {error}");
     }
-    (error.status(), format!("{error}\n")).into_response()
+    let mut response = (error.status(), format!("{error}\n")).into_response();
+    if matches!(error, media::Error::Busy) {
+        response.headers_mut().insert(RETRY_AFTER, HeaderValue::from_static("30"));
+    }
+    response
 }
 
 /// Lets requests finish, but not forever: a live connection may never end.

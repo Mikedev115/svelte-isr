@@ -14,8 +14,13 @@ pub(super) enum Input {
     Gif,
 }
 
-/// The options for opening an untrusted file.
-pub(super) fn input(path: &Path, kind: Input) -> Vec<OsString> {
+/// For a single picture: more threads are not faster, and each holds pictures
+/// of its own, which is most of the memory for a 4K video.
+pub(super) const FEW_THREADS: &str = "-threads 2 -filter_threads 1";
+
+/// The options for opening an untrusted file. A small file can unpack to
+/// gigabytes, so `max_pixels` applies to each picture before it is decoded.
+pub(super) fn input(path: &Path, kind: Input, max_pixels: u64) -> Vec<OsString> {
     let formats = match kind {
         Input::Video => VIDEO_FORMATS,
         Input::Gif => "gif",
@@ -23,6 +28,8 @@ pub(super) fn input(path: &Path, kind: Input) -> Vec<OsString> {
     let mut url = OsString::from("file:");
     url.push(path);
     vec![
+        "-max_pixels".into(),
+        max_pixels.to_string().into(),
         "-protocol_whitelist".into(),
         "file".into(),
         "-format_whitelist".into(),
@@ -56,12 +63,25 @@ impl Args {
     }
 }
 
+/// How far a job stands back, as for `nice`. All of them let the website go first.
+#[derive(Clone, Copy)]
+pub(super) enum Priority {
+    /// Someone waits for the answer to an upload.
+    Upload = 10,
+    Background = 19,
+}
+
 /// Runs ffmpeg or ffprobe at low priority, so that converting a video does not
 /// slow the website down. Returns what it printed.
-pub(super) async fn run(program: &str, args: Args, limit: Duration) -> Result<Vec<u8>, Error> {
+pub(super) async fn run(
+    program: &str,
+    priority: Priority,
+    args: Args,
+    limit: Duration,
+) -> Result<Vec<u8>, Error> {
     let mut command = if cfg!(unix) {
         let mut nice = Command::new("nice");
-        nice.args(["-n", "19", program]);
+        nice.args(["-n", &(priority as u8).to_string(), program]);
         nice
     } else {
         Command::new(program)
@@ -90,6 +110,10 @@ pub(super) async fn run(program: &str, args: Args, limit: Duration) -> Result<Ve
         return Err(Error::NoFfmpeg);
     }
     let message = String::from_utf8_lossy(&output.stderr);
+    // `-max_pixels`, in the words of ffmpeg and of dav1d
+    if message.contains("exceeds specified max pixel count") || message.contains("exceeds limit") {
+        return Err(Error::TooLarge);
+    }
     let last = message.lines().rfind(|line| !line.trim().is_empty());
     Err(Error::Broken(last.unwrap_or("ffmpeg failed").trim().to_owned()))
 }

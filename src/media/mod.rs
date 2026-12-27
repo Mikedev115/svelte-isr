@@ -23,6 +23,7 @@ use std::{
     fmt,
     path::{Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 
 use bytes::Bytes;
@@ -33,7 +34,7 @@ use sha2::{Digest, Sha256};
 use tokio::{
     fs,
     io::{AsyncReadExt, AsyncWriteExt},
-    sync::{Semaphore, mpsc},
+    sync::{OwnedSemaphorePermit, Semaphore, mpsc},
 };
 
 pub use serve::MediaService;
@@ -61,15 +62,25 @@ pub struct Config {
     /// Also make AVIF from photos, in the background: about 40% smaller,
     /// but slow. Default true.
     pub avif: bool,
+    /// Take videos. Without it they are refused, and those that are stored stay
+    /// as they are. Default true.
+    pub video: bool,
     /// Longer videos are refused. Default 10 minutes.
     pub max_video_seconds: f64,
     /// Also make an AV1 version: a third smaller, but slow. Default true.
     pub av1: bool,
+    /// How many images are converted at once. Each takes up to a few hundred
+    /// megabytes. Default 2, or 1 with fewer than four cores.
+    pub image_jobs: usize,
+    /// An upload that waits longer than this for its turn is refused with
+    /// [`Error::Busy`]. Default 30 seconds.
+    pub max_wait: Duration,
     on_change: Option<OnChange>,
 }
 
 impl Config {
     pub fn new(dir: impl Into<PathBuf>) -> Self {
+        let cores = std::thread::available_parallelism().map_or(1, usize::from);
         Self {
             dir: dir.into(),
             url: "/media".into(),
@@ -78,8 +89,11 @@ impl Config {
             image_quality: 75.0,
             image_widths: vec![320, 640, 960, 1280, 1920, 2560],
             avif: true,
+            video: true,
             max_video_seconds: 600.0,
             av1: true,
+            image_jobs: (cores / 2).clamp(1, 2),
+            max_wait: Duration::from_secs(30),
             on_change: None,
         }
     }
@@ -173,6 +187,8 @@ pub enum Error {
     /// It looked right but could not be read.
     Broken(String),
     NotFound,
+    /// Too many uploads at once. The same file can be sent again later.
+    Busy,
     /// ffmpeg is needed for this file and is not installed.
     NoFfmpeg,
     Io(std::io::Error),
@@ -186,6 +202,7 @@ impl Error {
             Self::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Self::Broken(_) => StatusCode::UNPROCESSABLE_ENTITY,
             Self::NotFound => StatusCode::NOT_FOUND,
+            Self::Busy => StatusCode::SERVICE_UNAVAILABLE,
             Self::NoFfmpeg | Self::Io(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -198,6 +215,7 @@ impl fmt::Display for Error {
             Self::TooLarge => f.write_str("the file is too large"),
             Self::Broken(why) => write!(f, "the file cannot be read: {why}"),
             Self::NotFound => f.write_str("no such image or video"),
+            Self::Busy => f.write_str("too many uploads at once, try again later"),
             Self::NoFfmpeg => f.write_str("ffmpeg is not installed"),
             Self::Io(error) => write!(f, "storage: {error}"),
         }
@@ -223,7 +241,10 @@ pub struct Media {
 struct Store {
     config: Config,
     /// Limits how many images are decoded at once, because each takes a lot of memory.
-    decoding: Semaphore,
+    decoding: Arc<Semaphore>,
+    /// Lets one new video at a time be opened for its poster. Apart from the
+    /// conversions, so that an upload does not wait for a long video.
+    posters: Arc<Semaphore>,
 }
 
 impl Media {
@@ -238,8 +259,8 @@ impl Media {
         config.dir = fs::canonicalize(&config.dir).await?;
         config.url.truncate(config.url.trim_end_matches('/').len());
 
-        let cores = std::thread::available_parallelism().map_or(1, usize::from);
-        let store = Arc::new(Store { config, decoding: Semaphore::new((cores / 2).max(1)) });
+        let decoding = Arc::new(Semaphore::new(config.image_jobs.clamp(1, Semaphore::MAX_PERMITS)));
+        let store = Arc::new(Store { config, decoding, posters: Arc::new(Semaphore::new(1)) });
         // half-finished uploads of an earlier run
         let _ = fs::remove_dir_all(store.tmp()).await;
         fs::create_dir_all(store.tmp()).await?;
@@ -251,7 +272,9 @@ impl Media {
         while let Some(entry) = pending.next_entry().await? {
             let id = entry.file_name().to_string_lossy().into_owned();
             let is_photo = matches!(store.meta(&id).await, Ok(Meta::Image(_)));
-            let _ = if is_photo { &photos } else { &videos }.send(id);
+            if is_photo || store.config.video {
+                let _ = if is_photo { &photos } else { &videos }.send(id);
+            }
         }
         tokio::spawn(video::convert_all(store.clone(), video_jobs));
         tokio::spawn(avif::convert_all(store.clone(), photo_jobs));
@@ -285,6 +308,7 @@ impl Media {
         fs::File::open(&original).await?.take(64).read_to_end(&mut head).await?;
         let meta = match image::sniff(&head) {
             Some(kind) => Meta::Image(self.store.import_image(kind, staging.path()).await?),
+            None if !self.store.config.video => return Err(Error::Unsupported),
             None => Meta::Video(self.store.import_video(staging.path()).await?),
         };
         write_meta(staging.path(), &meta).await?;
@@ -387,6 +411,14 @@ impl Store {
         }
     }
 
+    /// Waits in line for one of the jobs, first come, first served.
+    async fn turn(&self, jobs: &Arc<Semaphore>) -> Result<OwnedSemaphorePermit, Error> {
+        match tokio::time::timeout(self.config.max_wait, jobs.clone().acquire_owned()).await {
+            Ok(permit) => Ok(permit.expect("never closed")),
+            Err(_) => Err(Error::Busy),
+        }
+    }
+
     fn changed(&self, id: &str) {
         if let Some(on_change) = &self.config.on_change {
             on_change(&tag(id));
@@ -403,10 +435,14 @@ impl Store {
         let mut file = fs::File::create(path).await?;
         let mut hash = Sha256::new();
         let mut size = 0;
+        let max_bytes = match self.config.video {
+            true => self.config.max_bytes,
+            false => self.config.max_bytes.min(image::MAX_IMAGE_BYTES),
+        };
         while let Some(chunk) = upload.next().await {
             let chunk = chunk.map_err(|error| Error::Broken(error.to_string()))?;
             size += chunk.len() as u64;
-            if size > self.config.max_bytes {
+            if size > max_bytes {
                 return Err(Error::TooLarge);
             }
             hash.update(&chunk);

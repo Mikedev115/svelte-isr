@@ -6,7 +6,7 @@ use tokio::{fs, sync::mpsc};
 
 use super::{
     Error, ORIGINAL, Source, Store, VideoStatus,
-    ffmpeg::{self, Args, Input},
+    ffmpeg::{self, Args, Input, Priority},
     image, write_meta,
 };
 
@@ -68,10 +68,12 @@ impl Meta {
 impl Store {
     /// Checks the video and makes its poster.
     pub async fn import_video(&self, dir: &Path) -> Result<Meta, Error> {
+        let _permit = self.turn(&self.posters).await?;
         let original = dir.join(ORIGINAL);
+        let max_pixels = self.config.max_pixels;
         let max_seconds = self.config.max_video_seconds;
         // a file that ffmpeg does not recognise either is not a broken video
-        let info = match probe(&original).await {
+        let info = match probe(&original, max_pixels).await {
             Err(Error::Broken(_)) => return Err(Error::Unsupported),
             info => info?,
         };
@@ -83,7 +85,7 @@ impl Store {
         if width == 0 || height == 0 {
             return Err(Error::Unsupported);
         }
-        if u64::from(width) * u64::from(height) > self.config.max_pixels {
+        if u64::from(width) * u64::from(height) > max_pixels {
             return Err(Error::TooLarge);
         }
         let duration = seconds(&info);
@@ -113,13 +115,15 @@ impl Store {
         let start = duration.map_or(0.0, |seconds| (seconds / 2.0).min(1.0));
         for start in [start, 0.0] {
             let args = Args::new()
-                .opts("-y -ss")
+                .opts("-y")
+                .opts(ffmpeg::FEW_THREADS)
+                .opts("-ss")
                 .arg(start.to_string())
-                .args(ffmpeg::input(&original, Input::Video))
+                .args(ffmpeg::input(&original, Input::Video, max_pixels))
                 .opts("-map 0:V:0 -frames:v 1 -f image2 -c:v png -vf")
                 .arg(meta.filter())
                 .arg(&png);
-            ffmpeg::run("ffmpeg", args, PROBE_LIMIT).await?;
+            ffmpeg::run("ffmpeg", Priority::Upload, args, PROBE_LIMIT).await?;
             if fs::try_exists(&png).await? {
                 break;
             }
@@ -154,6 +158,10 @@ impl Store {
             return Ok(self.config.av1 && meta.status == VideoStatus::Ready);
         }
 
+        // turned off since the first file was made
+        if !self.config.av1 {
+            return Ok(false);
+        }
         let (file, size, _) = self.encode(&dir, &meta, "av1.mp4", AV1).await?;
         if size < fs::metadata(dir.join("h264.mp4")).await?.len() {
             meta.files.insert(0, file);
@@ -173,10 +181,12 @@ impl Store {
         codec: &str,
     ) -> Result<(File, u64, Option<f64>), Error> {
         let max_seconds = self.config.max_video_seconds;
+        let max_pixels = self.config.max_pixels;
         let part = dir.join(format!("{name}.part"));
         let args = Args::new()
-            .opts("-y")
-            .args(ffmpeg::input(&dir.join(ORIGINAL), Input::Video))
+            // each thread that reads holds pictures of its own
+            .opts("-y -threads 2")
+            .args(ffmpeg::input(&dir.join(ORIGINAL), Input::Video, max_pixels))
             // no subtitles, and no metadata: phones store the location there
             .opts("-map 0:V:0 -map 0:a:0? -map_metadata -1 -map_chapters -1")
             .opts("-fpsmax 60 -t")
@@ -187,9 +197,10 @@ impl Store {
             // faststart: playing can begin before the whole file has arrived
             .opts("-c:a aac -b:a 128k -ac 2 -movflags +faststart -f mp4")
             .arg(&part);
-        ffmpeg::run("ffmpeg", args, meta.time_limit(max_seconds)).await?;
+        let limit = meta.time_limit(max_seconds);
+        ffmpeg::run("ffmpeg", Priority::Background, args, limit).await?;
 
-        let info = probe(&part).await?;
+        let info = probe(&part, max_pixels).await?;
         let r#type = mime(&info).ok_or_else(|| Error::Broken("unexpected codec".into()))?;
         let size = fs::metadata(&part).await?.len();
         fs::rename(part, dir.join(name)).await?;
@@ -199,7 +210,9 @@ impl Store {
 
 /// Plays everywhere.
 const H264: &str = "-c:v libx264 -profile:v high -preset medium -crf 23";
-const AV1: &str = "-c:v libsvtav1 -preset 8 -crf 35 -g 240";
+/// `lp` is about threads. It makes the same file, and took half the memory of
+/// the default with four cores: 0.9 instead of 1.7 GB.
+const AV1: &str = "-c:v libsvtav1 -preset 8 -crf 35 -g 240 -svtav1-params lp=2";
 
 /// Converts one video at a time, because ffmpeg uses all cores for one already.
 /// Every video becomes playable before any gets its slower, smaller version.
@@ -231,11 +244,10 @@ pub(super) async fn convert_all(store: Arc<Store>, mut new: mpsc::UnboundedRecei
     }
 }
 
-async fn probe(path: &Path) -> Result<Value, Error> {
-    let args = Args::new()
-        .opts("-show_streams -show_format -of json")
-        .args(ffmpeg::input(path, Input::Video));
-    let json = ffmpeg::run("ffprobe", args, PROBE_LIMIT).await?;
+async fn probe(path: &Path, max_pixels: u64) -> Result<Value, Error> {
+    let input = ffmpeg::input(path, Input::Video, max_pixels);
+    let args = Args::new().opts("-show_streams -show_format -of json").args(input);
+    let json = ffmpeg::run("ffprobe", Priority::Upload, args, PROBE_LIMIT).await?;
     serde_json::from_slice(&json).map_err(|error| Error::Broken(error.to_string()))
 }
 

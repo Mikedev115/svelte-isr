@@ -23,6 +23,8 @@ import { addLocales } from './locales.js';
  * @param {string[]} [options.query] query parameters that change a kept page
  * @param {string[]} [options.headers] request headers that change a kept page
  * @param {string} [options.media] a folder for images and videos, to turn them on
+ * @param {('video' | 'avif' | 'av1')[]} [options.mediaOff] what not to do with them:
+ *   take videos, make AVIF from photos, or make AV1 from videos
  * @param {string} [options.cacheDir] a folder for a copy of the kept pages, for when
  *   the server starts again while the backend is down
  * @param {string[]} [options.locales] languages for `toLocaleString` and `Intl` on the
@@ -38,6 +40,7 @@ export function svelteIsr({
 	query = [],
 	headers = [],
 	media,
+	mediaOff = [],
 	cacheDir,
 	locales = [],
 	template,
@@ -49,9 +52,21 @@ export function svelteIsr({
 	if (wrong !== undefined) {
 		throw new Error(`cache: ${JSON.stringify(wrong)}: write paths like /product/{id} or /blog/{*rest}`);
 	}
+	const unknown = mediaOff.find((name) => !['video', 'avif', 'av1'].includes(name));
+	if (unknown !== undefined) {
+		throw new Error(`mediaOff: ${JSON.stringify(unknown)}: write 'video', 'avif' or 'av1'`);
+	}
 	// only tells other tools which Svelte this is, at the price of one more request
 	options = { ...options, compilerOptions: { discloseVersion: false, ...options.compilerOptions } };
-	const settings = { backend, cache, query, headers: headers.map((name) => name.toLowerCase()), media, cacheDir };
+	const settings = {
+		backend,
+		cache,
+		query,
+		headers: headers.map((name) => name.toLowerCase()),
+		media,
+		mediaOff,
+		cacheDir
+	};
 	return async ({ mode, command, isPreview }) => {
 		if (command === 'serve' && !isPreview) {
 			const found = new Map();

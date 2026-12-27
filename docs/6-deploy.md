@@ -12,7 +12,7 @@ npm ci && npm run build
 แล้วโหลดโปรแกรม**รุ่นเดียวกับที่ใช้ build** ให้ตรงกับเซิร์ฟเวอร์จาก[หน้า Releases](https://github.com/Mikedev115/svelte-isr/releases) เช่น Linux ทั่วไป
 
 ```sh
-curl -L https://github.com/Mikedev115/svelte-isr/releases/download/v0.2.1/svelte-isr-linux-x64.gz | gunzip > svelte-isr
+curl -L https://github.com/Mikedev115/svelte-isr/releases/download/v0.3.0/svelte-isr-linux-x64.gz | gunzip > svelte-isr
 chmod +x svelte-isr
 ```
 
@@ -40,9 +40,27 @@ chmod +x svelte-isr
 | `BACKEND` | จาก `vite.config.js` | ที่อยู่หลังบ้าน เป็น `http://` เท่านั้น |
 | `SVELTE_ISR_TOKEN` | ไม่มี | รหัสลับของ `/_isr` |
 | `MEDIA_DIR` | จาก `vite.config.js` | โฟลเดอร์รูปและวิดีโอ |
+| `MEDIA_OFF` | จาก `vite.config.js` | ส่วนของรูปและวิดีโอที่ปิด คั่นด้วยจุลภาค เช่น `video,av1` ใส่แล้วแทนค่าเดิมทั้งหมด |
+| `MEDIA_JOBS` | `2` | แปลงรูปพร้อมกันได้กี่รูป เครื่องต่ำกว่า 4 คอร์เริ่มที่ 1 |
+| `MEDIA_WAIT` | `30` | รอคิวอัปโหลดเกินกี่วินาทีให้ตอบ 503 |
 | `CACHE_DIR` | จาก `vite.config.js` | โฟลเดอร์สำรองของหน้าที่เก็บไว้ |
 | `ENGINES` | จำนวนคอร์ | เรนเดอร์พร้อมกันได้กี่หน้า เริ่มที่ตัวเดียว เพิ่มเมื่อมีงาน และปิดตัวที่ว่างเกินหนึ่งนาที |
 | `RENDER_TIMEOUT` | `10` | หน้าที่เรนเดอร์นานเกินกี่วินาทีให้หยุด |
+
+## แรมสำหรับรูปและวิดีโอ
+
+แรมส่วนใหญ่ใช้ตอนแปลงไฟล์ วัดบน 4 คอร์ เครื่องที่คอร์มากกว่านี้ใช้มากกว่านี้ได้
+
+| งาน | แรมสูงสุด |
+|---|---|
+| วิดีโอ 4K HDR เป็น H.264 หรือ AV1 | ราว 900 MB |
+| ภาพปกของวิดีโอ 4K HDR | ราว 370 MB |
+| รูป 48 ล้านพิกเซล 2 รูปพร้อมกัน | ราว 680 MB |
+| รูปถ่ายเป็น AVIF | ราว 230 MB |
+
+งานพวกนี้เกิดพร้อมกันได้ ถ้ารับวิดีโอ 4K ให้มีแรมอย่างน้อย 2 GB และเผื่อเพิ่มให้หลังบ้านกับฐานข้อมูล เครื่องเล็กกว่านั้นตั้ง `MEDIA_OFF=video` กับ `MEDIA_JOBS=1` เพื่อรับเฉพาะรูปทีละรูป หรือ[ไม่ใช้เลย](5-media.md)ก็ได้
+
+ดูพื้นที่ดิสก์ด้วย ต้นฉบับเก็บไว้ทุกไฟล์ และยังไม่มีเพดานพื้นที่รวม ถ้าดิสก์เต็ม อัปโหลดจะได้ 500
 
 ## ตั้งให้รันตลอด
 
@@ -57,6 +75,7 @@ ExecStart=/srv/my-shop/svelte-isr dist
 EnvironmentFile=/etc/my-shop.env
 User=my-shop
 Restart=always
+OOMPolicy=continue
 NoNewPrivileges=true
 ProtectSystem=strict
 ReadWritePaths=/srv/my-shop/media
@@ -77,6 +96,8 @@ sudo systemctl enable --now my-shop-web
 หลังบ้านทำเป็นอีก service หนึ่งแบบเดียวกัน ใช้ `EnvironmentFile` เดียวกัน
 
 ถ้าใช้ `cacheDir` ให้สร้างโฟลเดอร์นั้นแล้วเพิ่มใน `ReadWritePaths` ด้วย
+
+`OOMPolicy=continue` ทำให้เว็บเปิดต่อถ้าแรมหมดแล้วระบบปิด ffmpeg ถ้าไม่ใส่ systemd จะหยุดทั้ง service
 
 `ProtectSystem` กับ `ReadWritePaths` ทำให้โปรแกรมเขียนได้แค่โฟลเดอร์ `media` ถ้ามีไฟล์อัปโหลดเจาะ ffmpeg ได้ ความเสียหายก็อยู่ในนั้น
 
@@ -125,6 +146,8 @@ shop.example.com {
 ## ก่อนเปิดให้คนใช้
 
 - [ ] หน้าอัปโหลดและหน้าผู้ดูแลมีระบบ login
+- [ ] ลองอัปโหลดวิดีโอจากมือถือหลายเรื่องพร้อมกัน แล้วดูแรม
+- [ ] ตั้งเตือนเมื่อดิสก์ใกล้เต็ม
 - [ ] หน้าที่มีข้อมูลส่วนตัวไม่ได้อยู่ใน `cache`
 - [ ] สำรองโฟลเดอร์ `media` และฐานข้อมูล
 - [ ] ลองปิดหลังบ้านแล้วเปิดหน้าเว็บดู

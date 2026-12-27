@@ -661,3 +661,167 @@ async fn a_restart_continues_converting() {
     let video = setup.finished(&id).await;
     assert_eq!((video.status, video.sources.len()), (VideoStatus::Ready, 2));
 }
+
+/// Different videos, so that none is taken for another.
+fn clips(files: &TempDir, count: usize, size: &str) -> Vec<PathBuf> {
+    let clip = |n| {
+        let args = format!(
+            "-f lavfi -i testsrc2=size={size}:rate=10:duration=1 -metadata title={n} \
+             -c:v libx264 -preset ultrafast"
+        );
+        make(files, &format!("{n}.mp4"), &args)
+    };
+    (0..count).map(clip).collect()
+}
+
+fn in_tmp(setup: &Setup) -> usize {
+    std::fs::read_dir(setup.dir.path().join("tmp")).unwrap().count()
+}
+
+#[tokio::test]
+async fn videos_that_arrive_together_wait_for_their_turn() {
+    let setup = setup_with(|mut config| {
+        config.av1 = false;
+        config
+    })
+    .await;
+    let files = tempfile::tempdir().unwrap();
+    let clips = clips(&files, 8, "640x360");
+    let saved =
+        futures_util::future::join_all(clips.iter().map(|c| setup.media.save_file(c))).await;
+    for asset in saved {
+        let video = setup.finished(asset.unwrap().id()).await;
+        assert_eq!(video.status, VideoStatus::Ready);
+    }
+}
+
+#[tokio::test]
+async fn an_upload_that_waits_too_long_can_come_back() {
+    let setup = setup_with(|mut config| {
+        config.max_wait = Duration::ZERO;
+        config
+    })
+    .await;
+    let files = tempfile::tempdir().unwrap();
+    let clips = clips(&files, 2, "1920x1080");
+    let (a, b) = tokio::join!(setup.media.save_file(&clips[0]), setup.media.save_file(&clips[1]));
+    let (error, again) = match (a, b) {
+        (Ok(_), Err(error)) => (error, &clips[1]),
+        (Err(error), Ok(_)) => (error, &clips[0]),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(error.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(in_tmp(&setup), 0);
+    // also while the other one is converted, which takes much longer
+    setup.media.save_file(again).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_video_uploader_who_leaves_makes_room() {
+    let setup = setup().await;
+    let files = tempfile::tempdir().unwrap();
+    let clips = clips(&files, 4, "1920x1080");
+    for clip in &clips[..3] {
+        let (media, clip) = (setup.media.clone(), clip.clone());
+        let upload = tokio::spawn(async move { media.save_file(clip).await });
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        upload.abort();
+        let _ = upload.await;
+    }
+    let last = tokio::time::timeout(Duration::from_secs(20), setup.media.save_file(&clips[3]));
+    last.await.expect("still taken").unwrap();
+    assert_eq!(in_tmp(&setup), 0);
+}
+
+#[tokio::test]
+async fn an_image_counts_until_its_work_ends() {
+    let setup = setup_with(|mut config| {
+        config.image_jobs = 1;
+        config.max_wait = Duration::ZERO;
+        config.avif = false;
+        config
+    })
+    .await;
+    let files = tempfile::tempdir().unwrap();
+    let large = files.path().join("large.png");
+    std::fs::write(&large, encode(noise(6000, 4000), ImageFormat::Png)).unwrap();
+    let size = std::fs::metadata(&large).unwrap().len();
+    let small = |n: u32| encode(noise(20 + n, 20), ImageFormat::Png);
+
+    let media = setup.media.clone();
+    let upload = tokio::spawn(async move { media.save_file(large).await });
+    // it takes its turn as soon as all of it has arrived
+    let arrived = || {
+        let staging = std::fs::read_dir(setup.dir.path().join("tmp")).unwrap().next()?.ok()?;
+        Some(std::fs::metadata(staging.path().join("original")).ok()?.len() == size)
+    };
+    while arrived() != Some(true) {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(matches!(setup.save(&small(0)).await, Err(Error::Busy)));
+    // the uploader leaves, but the picture is in memory until the work ends
+    upload.abort();
+    let _ = upload.await;
+    assert!(matches!(setup.save(&small(1)).await, Err(Error::Busy)));
+    for _ in 0..600 {
+        if setup.save(&small(2)).await.is_ok() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("still taken");
+}
+
+#[tokio::test]
+async fn pictures_that_ffmpeg_reads_have_a_limit_too() {
+    let setup = setup_with(|mut config| {
+        config.max_pixels = 100_000;
+        config
+    })
+    .await;
+    let files = tempfile::tempdir().unwrap();
+    let still = "-f lavfi -i color=gray:size=400x300 -frames:v 1 -c:v libaom-av1 -cpu-used 8";
+    let avif = make(&files, "a.avif", still);
+    let clip = clips(&files, 1, "400x300").remove(0);
+    for file in [avif, clip] {
+        let error = setup.media.save_file(&file).await.unwrap_err();
+        assert_eq!(error.status(), StatusCode::PAYLOAD_TOO_LARGE, "{}: {error}", file.display());
+    }
+    assert_eq!(in_tmp(&setup), 0);
+}
+
+#[tokio::test]
+async fn videos_can_be_turned_off_and_on() {
+    let files = tempfile::tempdir().unwrap();
+    let clips = clips(&files, 2, "320x180");
+    let reopen = async |dir: TempDir, video, av1| {
+        let mut config = Config::new(dir.path());
+        (config.video, config.av1) = (video, av1);
+        Setup { media: Media::with_config(config).await.unwrap(), dir }
+    };
+    let mut setup = reopen(tempfile::tempdir().unwrap(), true, false).await;
+    let id = setup.media.save_file(&clips[0]).await.unwrap().id().to_owned();
+    assert_eq!(setup.finished(&id).await.sources.len(), 1);
+    let pending = setup.dir.path().join("pending").join(&id);
+
+    // new ones are refused, and work that was left is not taken up
+    std::fs::write(&pending, "").unwrap();
+    setup = reopen(setup.dir, false, true).await;
+    let error = setup.media.save_file(&clips[1]).await.unwrap_err();
+    assert_eq!(error.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    assert_eq!(in_tmp(&setup), 0);
+    setup.image(&encode(noise(40, 30), ImageFormat::Png)).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(pending.exists());
+    // what is stored still plays
+    let Asset::Video(video) = setup.media.get(&id).await.unwrap() else { panic!() };
+    assert_eq!((video.status, video.sources.len()), (VideoStatus::Ready, 1));
+
+    // only AV1 off, with a video that was waiting for it
+    setup = reopen(setup.dir, true, false).await;
+    assert_eq!(setup.finished(&id).await.sources.len(), 1);
+    std::fs::write(&pending, "").unwrap();
+    setup = reopen(setup.dir, true, true).await;
+    assert_eq!(setup.finished(&id).await.sources.len(), 2);
+}

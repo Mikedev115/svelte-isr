@@ -16,12 +16,12 @@ use tokio::fs;
 
 use super::{
     Config, Error, ORIGINAL, Store,
-    ffmpeg::{self, Args, Input},
+    ffmpeg::{self, Args, Input, Priority},
 };
 
 /// The largest side a WebP can have.
 const MAX_SIDE: u32 = 16_383;
-const MAX_IMAGE_BYTES: u64 = 128 * 1024 * 1024;
+pub(super) const MAX_IMAGE_BYTES: u64 = 128 * 1024 * 1024;
 const FFMPEG_LIMIT: Duration = Duration::from_secs(120);
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -96,20 +96,21 @@ impl Store {
         if fs::metadata(&original).await?.len() > MAX_IMAGE_BYTES {
             return Err(Error::TooLarge);
         }
-        let _permit = self.decoding.acquire().await.expect("never closed");
+        let permit = self.turn(&self.decoding).await?;
 
-        let (kind, data) = read(kind, dir).await?;
+        let (kind, data) = read(kind, dir, self.config.max_pixels).await?;
         let config = self.config.clone();
         let out = dir.to_owned();
-        let (meta, animated) = blocking(move || {
+        // The work goes on when the uploader leaves, so it keeps the permit itself.
+        let (meta, animated, _permit) = blocking(move || {
             let animated = is_animated(kind, &data);
             let picture = decode(kind, &data, config.max_pixels)?;
             if animated {
                 let width = picture.pixels.width();
                 std::fs::write(out.join(format!("{width}.webp")), &data)?;
-                return Ok((picture.meta(vec![width], false), true));
+                return Ok((picture.meta(vec![width], false), true, permit));
             }
-            Ok((picture.write(&config, &out)?, false))
+            Ok((picture.write(&config, &out)?, false, permit))
         })
         .await?;
 
@@ -117,18 +118,22 @@ impl Store {
         if animated && kind == Kind::Common(ImageFormat::Gif) {
             let args = Args::new()
                 .opts("-y")
-                .args(ffmpeg::input(&original, Input::Gif))
+                .args(ffmpeg::input(&original, Input::Gif, self.config.max_pixels))
                 .opts("-c:v libwebp_anim -loop 0 -f webp -quality")
                 .arg(self.config.image_quality.to_string())
                 .arg(dir.join(format!("{}.webp", meta.width)));
-            ffmpeg::run("ffmpeg", args, FFMPEG_LIMIT).await?;
+            ffmpeg::run("ffmpeg", Priority::Upload, args, FFMPEG_LIMIT).await?;
         }
         Ok(meta)
     }
 }
 
 /// Reads the original as something that [`decode`] knows.
-pub(super) async fn read(kind: Kind, dir: &Path) -> Result<(Kind, Vec<u8>), Error> {
+pub(super) async fn read(
+    kind: Kind,
+    dir: &Path,
+    max_pixels: u64,
+) -> Result<(Kind, Vec<u8>), Error> {
     let original = dir.join(ORIGINAL);
     if kind != Kind::Avif {
         return Ok((kind, fs::read(&original).await?));
@@ -136,10 +141,11 @@ pub(super) async fn read(kind: Kind, dir: &Path) -> Result<(Kind, Vec<u8>), Erro
     let png = dir.join("avif.png");
     let args = Args::new()
         .opts("-y")
-        .args(ffmpeg::input(&original, Input::Video))
+        .opts(ffmpeg::FEW_THREADS)
+        .args(ffmpeg::input(&original, Input::Video, max_pixels))
         .opts("-frames:v 1 -f image2 -c:v png")
         .arg(&png);
-    ffmpeg::run("ffmpeg", args, FFMPEG_LIMIT).await?;
+    ffmpeg::run("ffmpeg", Priority::Upload, args, FFMPEG_LIMIT).await?;
     let data = fs::read(&png).await?;
     fs::remove_file(png).await?;
     Ok((Kind::Common(ImageFormat::Png), data))

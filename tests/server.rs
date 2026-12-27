@@ -377,6 +377,65 @@ async fn media_and_files() {
     }
 }
 
+/// The backend can tell its user to wait, instead of running out of memory here.
+#[tokio::test]
+async fn too_many_uploads_are_told_when_to_come_back() {
+    let files = tempfile::tempdir().unwrap();
+    write_dist(files.path(), "http://127.0.0.1:1");
+    let site = run(files, &[("MEDIA_JOBS", "1"), ("MEDIA_WAIT", "0")]);
+    let photo = |shade: u8| {
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_fn(3000, 2000, |x, y| image::Rgb([shade, x as u8, (x * y) as u8]))
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        Body::from(png.into_inner())
+    };
+    let token = [("authorization", "Bearer secret")];
+    let send = |shade| site.send("POST", "/_isr/media", &token, photo(shade));
+    let answers = futures_util::future::join_all((0..4).map(send)).await;
+    let busy: Vec<_> =
+        answers.iter().filter(|a| a.status == StatusCode::SERVICE_UNAVAILABLE).collect();
+    assert!((1..4).contains(&busy.len()), "{}", busy.len());
+    assert!(busy.iter().all(|answer| answer.header("retry-after") == "30"));
+    // making AVIF from the first one takes a turn as well, and then there is room
+    for _ in 0..100 {
+        if send(9).await.status == StatusCode::OK {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("still busy");
+}
+
+/// By the config, and by the environment, which goes first.
+#[tokio::test]
+async fn parts_of_media_can_be_turned_off() {
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_fn(400, 300, |x, y| image::Rgb([x as u8, y as u8, (x * y) as u8]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let png = png.into_inner();
+    let token = [("authorization", "Bearer secret")];
+    for (env, avif) in [(None, true), (Some("video, avif"), false)] {
+        let files = tempfile::tempdir().unwrap();
+        write_dist(files.path(), "http://127.0.0.1:1");
+        let config = files.path().join("server/config.json");
+        let mut settings: serde_json::Value =
+            serde_json::from_slice(&fs::read(&config).unwrap()).unwrap();
+        settings["mediaOff"] = json!(["video"]);
+        fs::write(&config, settings.to_string()).unwrap();
+        let env: Vec<_> = env.map(|names| ("MEDIA_OFF", names)).into_iter().collect();
+        let site = run(files, &env);
+
+        // 415 also where ffmpeg is not installed, because nothing asks for it
+        let other = site.send("POST", "/_isr/media", &token, Body::from("no picture")).await;
+        assert_eq!(other.status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        let saved = site.send("POST", "/_isr/media", &token, Body::from(png.clone())).await;
+        let saved: serde_json::Value = serde_json::from_slice(&saved.body).unwrap();
+        assert_eq!(saved["asset"]["avif"].is_string(), avif, "{saved}");
+    }
+}
+
 /// A backend whose pages run the script in the address.
 async fn scripts(settings: &[(&str, &str)]) -> Site {
     let backend = Router::new().fallback(async |uri: Uri| {

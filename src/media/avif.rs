@@ -57,9 +57,9 @@ impl Store {
         let widths = meta.widths;
         let largest = widths.iter().copied().max().ok_or(Error::Unsupported)?;
         let picture = {
-            let _permit = self.decoding.acquire().await.expect("never closed");
-            let (kind, data) = image::read(kind, &dir).await?;
             let max_pixels = self.config.max_pixels;
+            let _permit = self.decoding.acquire().await.expect("never closed");
+            let (kind, data) = image::read(kind, &dir, max_pixels).await?;
             image::blocking(move || {
                 // what 0.2 stored may be an animation or a logo
                 if image::is_animated(kind, &data) {

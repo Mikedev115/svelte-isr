@@ -37,7 +37,7 @@ When the data changes, answer `X-Isr-Expire: products` and every page that uses 
 - **ISR** a hundred people arrive at once, the backend is asked once, and the page still opens when the backend is down.
 - **Long pages stay fast** mark the parts people click with `?island`: the browser gets scripts for those only, and `<Long>` lays out what is near the screen.
 - **CSS/JS** split per page, small CSS inlined, compressed at build time.
-- **Images and video** HEIC, PNG, TIFF and more become WebP and AVIF at several sizes; video becomes MP4 with ffmpeg.
+- **Images and video** HEIC, PNG, TIFF and more become WebP and AVIF at several sizes; video becomes MP4 with ffmpeg. It happens on the server, in a queue with limits, so uploads that arrive together do not use up the memory. All of it is off until you name a folder, and video, AVIF and AV1 can each be [left out](docs/5-media.md).
 - **Everything else passes through** APIs, forms, cookies, redirects, WebSocket.
 - **Money and dates** in the visitor's language with `toLocaleString`, and `<html lang>` for each page.
 - **New versions** `dev` and `build` say when there is one, and how to update. [What changed](CHANGELOG.md)
@@ -73,9 +73,11 @@ The same documentation as one long page of 900 sections, on a busy Windows deskt
 
 ## Know before you use it
 
-- Version 0.2 has not yet run a large production site.
+- Version 0.3 has not yet run a large production site.
 - Run only one `svelte-isr`; the pages it keeps are held in memory, with an optional copy on disk for restarts (`cacheDir`). The backend can have as many instances as you like.
 - Only pages that look the same to everyone can be kept; the backend does not receive cookies on those pages.
+- Converting 4K video needs about 2 GB of memory for `svelte-isr` alone; `mediaOff: ['video']` takes images only. An upload that waits more than 30 seconds for its turn gets a 503 and can be sent again. [How the queue works](docs/5-media.md), [how much memory](docs/6-deploy.md)
+- Originals are kept, and there is no limit on the total disk space yet.
 - `await` does not work in components: fetch in the backend and pass the data in.
 - Pages navigate with normal full loads, not as a single-page app (SPA).
 - A component that loops forever is stopped after 10 seconds, and that page is a 500. Others are not affected.

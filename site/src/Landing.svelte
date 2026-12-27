@@ -18,12 +18,12 @@
 	const largest = Math.max(...size.map((row) => row.bytes));
 
 	const spec = [
-		['ออกแบบสำหรับ', 'Svelte 5'],
-		['JavaScript', `${ours.scriptKB} KB (gzip ทั้งหน้า)`],
-		['หนึ่งคอร์', `${rough(ours.requestsPerSecondOneCore)} ครั้ง/วินาที`],
-		['คนช้าสุด 1%', `${rough(ours.p99ms)} ms`],
-		['แรมหลังรับโหลด', `${ours.memoryMB} MB`],
-		['ใบอนุญาต', 'MIT']
+		{ term: 'ออกแบบสำหรับ', text: 'Svelte 5' },
+		{ term: 'JavaScript', text: `${ours.scriptKB} KB (gzip ทั้งหน้า)`, count: true },
+		{ term: 'หนึ่งคอร์', text: `${rough(ours.requestsPerSecondOneCore)} ครั้ง/วินาที`, count: true },
+		{ term: 'คนช้าสุด 1%', text: `${rough(ours.p99ms)} ms`, count: true },
+		{ term: 'แรมหลังรับโหลด', text: `${ours.memoryMB} MB`, count: true },
+		{ term: 'ใบอนุญาต', text: 'MIT' }
 	];
 
 	const cell = (key, value, unit) => {
@@ -51,7 +51,7 @@
 		const best = better === 'low' ? Math.min(...values) : Math.max(...values);
 		return {
 			label,
-			cells: values.map((value) => ({ best: value === best, text: cell(key, value, unit) }))
+			cells: values.map((value) => ({ best: value === best, text: cell(key, value, unit), count: true }))
 		};
 	});
 
@@ -67,7 +67,7 @@
 		const sites = ['svelte-isr', 'Next.js', 'SvelteKit', 'Next.js' + lazy, 'SvelteKit' + lazy];
 		const values = sites.map((site) => long[site][key]);
 		const text = (value) => `${unit === 'MB' ? value.toFixed(1) : number(value)} ${unit}`;
-		return { label, cells: values.map((value) => ({ best: value === Math.min(...values), text: text(value) })) };
+		return { label, cells: values.map((value) => ({ best: value === Math.min(...values), text: text(value), count: true })) };
 	});
 	const seconds = (ms) => (ms / 1000).toFixed(1);
 
@@ -96,12 +96,17 @@
 					<a class="button" href="start.html">เริ่มใช้งาน</a>
 					<a class="button quiet" href="#measured">ดูตัวเลขที่วัด</a>
 				</p>
+				<div class="meter" data-meter hidden>
+					<p class="meter-line"><b data-count="">0 ms</b> <span>หน้านี้ขึ้นจอบนอุปกรณ์นี้ · วัดสดจากเบราว์เซอร์</span></p>
+					<div class="meter-ruler" aria-hidden="true"><i data-meter-fill></i></div>
+					<p class="meter-scale" aria-hidden="true"><span>0</span><span>1 วินาที</span></p>
+				</div>
 			</div>
 			<aside class="spec" aria-label="สเปกย่อ">
 				<p class="spec-head"><span>สเปกย่อ</span><span>bench/shop</span></p>
 				<dl>
-					{#each spec as [term, value] (term)}
-						<div><dt>{term}</dt><dd>{value}</dd></div>
+					{#each spec as { term, text, count } (term)}
+						<div><dt>{term}</dt><dd data-count={count ? '' : undefined}>{text}</dd></div>
 					{/each}
 				</dl>
 				<p class="spec-foot"><a href="#measured">ดูที่มาของตัวเลขทั้งหมด</a></p>
@@ -228,7 +233,7 @@
 						{#each reading as { label, cells } (label)}
 							<tr>
 								<th scope="row">{label}</th>
-								{#each cells as { text, best }, index (index)}<td class={{ best }}>{text}</td>{/each}
+								{#each cells as { text, best, count }, index (index)}<td class={{ best }} data-count={count ? '' : undefined}>{text}</td>{/each}
 							</tr>
 						{/each}
 					</tbody>
@@ -277,7 +282,7 @@
 						{#each rows as { label, cells } (label)}
 							<tr>
 								<th scope="row">{label}</th>
-								{#each cells as { text, best }, index (index)}<td class={{ best }}>{text}</td>{/each}
+								{#each cells as { text, best, count }, index (index)}<td class={{ best }} data-count={count ? '' : undefined}>{text}</td>{/each}
 							</tr>
 						{/each}
 					</tbody>

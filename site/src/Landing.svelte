@@ -85,7 +85,7 @@
 	<main id="main" class="landing">
 		<section class="hero">
 			<div class="hero-text">
-				<p class="stamp">svelte-isr 0.3.0 · ไลบรารีสำหรับ Svelte · MIT</p>
+				<p class="stamp">svelte-isr 0.3.1 · ไลบรารีสำหรับ Svelte · MIT</p>
 				<h1>หน้า Svelte <br />ที่โหลด<em>ไวขึ้น</em></h1>
 				<p class="lede">
 					svelte-isr คือไลบรารีสำหรับ Svelte โดยตรง — เรนเดอร์หน้าเป็น HTML ตั้งแต่เซิร์ฟเวอร์

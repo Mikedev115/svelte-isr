@@ -12,7 +12,7 @@ npm ci && npm run build
 แล้วโหลดโปรแกรม**รุ่นเดียวกับที่ใช้ build** ให้ตรงกับเซิร์ฟเวอร์จาก[หน้า Releases](https://github.com/Mikedev115/svelte-isr/releases) เช่น Linux ทั่วไป
 
 ```sh
-curl -L https://github.com/Mikedev115/svelte-isr/releases/download/v0.3.0/svelte-isr-linux-x64.gz | gunzip > svelte-isr
+curl -L https://github.com/Mikedev115/svelte-isr/releases/download/v0.3.1/svelte-isr-linux-x64.gz | gunzip > svelte-isr
 chmod +x svelte-isr
 ```
 

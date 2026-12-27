@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.1
 
 - **Buttons in long pages work sooner.** The scripts of islands are now in `<head>`, so an island works while the rest of the page is still on its way. Before, it waited for the end of the page. Pages without `islands = true` did not change.
 - **To know when upgrading:** an `?island` may now start before the end of the page is there. One that looks for things outside itself, such as a list of all headings, has to wait for `DOMContentLoaded` first: [how](docs/3-pages.md). Build again: the server program and `dist` belong together.

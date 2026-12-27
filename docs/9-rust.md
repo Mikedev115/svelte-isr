@@ -199,8 +199,9 @@ let media = Media::with_config(config).await?;
 | `url` | `/media` | ต้องตรงกับที่ใส่ใน `nest_service` |
 | `max_bytes` | 512 MiB | ขนาดไฟล์อัปโหลด (รูปไม่เกิน 128 MiB) |
 | `max_pixels` | 64 ล้าน | รูปใหญ่เกินนี้ถูกปฏิเสธก่อนเปิด |
-| `image_quality` | 75 | คุณภาพ WebP 0–100 |
+| `image_quality` | 75 | คุณภาพ WebP 0–100 ส่วน AVIF ปรับตามให้ดูเท่ากัน |
 | `image_widths` | 320 ถึง 2560 | ความกว้างที่จะทำ |
+| `avif` | `true` | ทำ AVIF จากรูปถ่ายเพิ่ม ปิดได้ถ้าเครื่องเล็ก |
 | `max_video_seconds` | 600 | ความยาววิดีโอ |
 | `av1` | `true` | ทำ AV1 เพิ่ม ปิดได้ถ้าเครื่องเล็ก |
 | `.on_change(f)` | ไม่มี | เรียกเมื่อวิดีโอเปลี่ยนสถานะ |

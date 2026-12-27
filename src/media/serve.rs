@@ -44,9 +44,21 @@ impl<B: Send + 'static> tower_service::Service<Request<B>> for MediaService {
                 .split_once('/')
                 .filter(|(id, name)| is_id(id) && is_public(name))
                 .map(|(id, name)| store.dir(id).join(name));
-            let (Some(path), &Method::GET | &Method::HEAD) = (file, request.method()) else {
+            let (Some(mut path), &Method::GET | &Method::HEAD) = (file, request.method()) else {
                 return Ok(not_found());
             };
+            // the id is the hash of the content, so a file never changes
+            let mut keep = "public, max-age=31536000, immutable";
+            if path.extension().is_some_and(|format| format == "avif")
+                && !tokio::fs::try_exists(&path).await.unwrap_or(false)
+            {
+                // Not made yet, or not smaller. Whoever can show AVIF can show WebP.
+                let id = path.parent().and_then(|dir| dir.file_name()).unwrap_or_default();
+                if tokio::fs::try_exists(store.pending().join(id)).await.unwrap_or(false) {
+                    keep = "public, max-age=60";
+                }
+                path.set_extension("webp");
+            }
             let Ok(response) = ServeFile::new(path).try_call(request).await else {
                 return Ok(not_found());
             };
@@ -55,11 +67,7 @@ impl<B: Send + 'static> tower_service::Service<Request<B>> for MediaService {
                 return Ok(not_found());
             }
             let headers = response.headers_mut();
-            // the id is the hash of the content, so a file never changes
-            headers.insert(
-                header::CACHE_CONTROL,
-                HeaderValue::from_static("public, max-age=31536000, immutable"),
-            );
+            headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(keep));
             headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
             Ok(response)
         })
@@ -69,7 +77,8 @@ impl<B: Send + 'static> tower_service::Service<Request<B>> for MediaService {
 /// Only finished files: not the original, the description or a `.part`.
 fn is_public(name: &str) -> bool {
     name.split_once('.').is_some_and(|(stem, extension)| {
-        stem.bytes().all(|byte| byte.is_ascii_alphanumeric()) && matches!(extension, "webp" | "mp4")
+        stem.bytes().all(|byte| byte.is_ascii_alphanumeric())
+            && matches!(extension, "avif" | "webp" | "mp4")
     })
 }
 

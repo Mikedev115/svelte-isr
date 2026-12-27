@@ -253,6 +253,208 @@ async fn transparency_and_color_profiles_survive() {
     }
 }
 
+/// Waits for the background, then reads the names of the AVIF files.
+async fn avifs(setup: &Setup, id: &str) -> Vec<String> {
+    let pending = setup.dir.path().join("pending").join(id);
+    // low priority, so it may take long next to other tests
+    for _ in 0..6000 {
+        if !pending.exists() {
+            let files = std::fs::read_dir(setup.dir.path().join(id)).unwrap();
+            let names = files.map(|file| file.unwrap().file_name().into_string().unwrap());
+            let mut names: Vec<_> = names.filter(|name| name.contains(".avif")).collect();
+            names.sort();
+            return names;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("still converting");
+}
+
+/// `image` cannot read AVIF, ffmpeg can.
+fn read_avif(avif: &[u8]) -> DynamicImage {
+    let files = tempfile::tempdir().unwrap();
+    let path = files.path().join("a.avif");
+    std::fs::write(&path, avif).unwrap();
+    let png = make(&files, "a.png", &format!("-i {} -frames:v 1", path.display()));
+    image::open(png).unwrap()
+}
+
+fn photo(width: u32, height: u32) -> Vec<u8> {
+    encode(noise(width, height), ImageFormat::Jpeg)
+}
+
+#[tokio::test]
+async fn photos_get_avif_while_webp_is_shown() {
+    let setup = setup().await;
+    let image = setup.image(&photo(400, 300)).await;
+    let id = &image.id;
+    let srcset = ["320", "400"].map(|w| format!("/media/{id}/{w}.avif {w}w")).join(", ");
+    assert_eq!(image.avif, Some(srcset));
+
+    // the smallest is made first, so the largest is not there yet
+    let url = format!("/media/{id}/400.avif");
+    let (status, headers, body) = setup.fetch(&url, None).await;
+    assert_eq!(
+        (status, &headers[header::CONTENT_TYPE]),
+        (StatusCode::OK, &"image/webp".parse().unwrap())
+    );
+    assert_eq!(headers[header::CACHE_CONTROL], "public, max-age=60");
+    assert_eq!(body, setup.file(id, "400.webp"));
+
+    assert_eq!(avifs(&setup, id).await, ["320.avif", "400.avif"]);
+    let (status, headers, body) = setup.fetch(&url, None).await;
+    assert_eq!(
+        (status, &headers[header::CONTENT_TYPE]),
+        (StatusCode::OK, &"image/avif".parse().unwrap())
+    );
+    assert_eq!(headers[header::CACHE_CONTROL], "public, max-age=31536000, immutable");
+    assert!(body.len() < setup.file(id, "400.webp").len());
+    let (avif, webp) = (
+        read_avif(&body).to_rgb8(),
+        image::load_from_memory(&setup.file(id, "400.webp")).unwrap().to_rgb8(),
+    );
+    assert_eq!(avif.dimensions(), (400, 300));
+    let off: u64 =
+        avif.as_raw().iter().zip(webp.as_raw()).map(|(a, b)| u64::from(a.abs_diff(*b))).sum();
+    assert!(off / (avif.as_raw().len() as u64) < 8, "another picture");
+    // the page does not change, so nothing has to be rendered again
+    assert_eq!(setup.media.get(id).await.unwrap(), Asset::Image(image.clone()));
+
+    let (status, headers, _) = setup.fetch(&format!("/media/{id}/999.avif"), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(!headers.contains_key(header::CACHE_CONTROL));
+}
+
+#[tokio::test]
+async fn avif_keeps_transparency_and_color_profiles() {
+    let setup = setup().await;
+    let colors = noise(400, 300);
+    let cutout = RgbaImage::from_fn(400, 300, |x, y| {
+        let Rgb([r, g, b]) = *colors.get_pixel(x, y);
+        Rgba([r, g, b, if x < 200 { 0 } else { 255 }])
+    });
+    // whole boxes and list entries must move for each length
+    for (length, picture) in
+        [(0, DynamicImage::from(cutout.clone())), (131, cutout.into()), (548, colors.into())]
+    {
+        let mut profile = vec![0; length];
+        let mut data = Vec::new();
+        let mut encoder = image::codecs::png::PngEncoder::new(&mut data);
+        if length > 0 {
+            use image::ImageEncoder;
+            profile[16..20].copy_from_slice(b"RGB ");
+            encoder.set_icc_profile(profile.clone()).unwrap();
+        }
+        picture.write_with_encoder(encoder).unwrap();
+        let image = setup.image(&data).await;
+        // 320 may be missing: it is only kept if it is smaller than WebP
+        assert!(avifs(&setup, &image.id).await.contains(&"400.avif".into()), "{length}");
+        let avif = setup.file(&image.id, "400.avif");
+        let place = avif.windows(8).position(|bytes| bytes == b"colrprof");
+        assert_eq!(place.is_some(), length > 0);
+        if let Some(place) = place {
+            assert_eq!(avif[place + 8..][..length], profile);
+        }
+        let shown = read_avif(&avif);
+        assert_eq!((shown.width(), shown.height()), (400, 300), "{length}");
+        // ffmpeg leaves the transparency out, which is a second picture in the file
+        let transparent = avif.windows(4).filter(|bytes| bytes == b"auxC").count();
+        assert_eq!(transparent > 0, picture.color().has_alpha(), "{length}");
+    }
+}
+
+#[tokio::test]
+async fn no_avif_where_it_does_not_help() {
+    let setup = setup().await;
+    let files = tempfile::tempdir().unwrap();
+    let gif = make(&files, "a.gif", "-f lavfi -i testsrc=size=120x80:rate=5:duration=1");
+    let logo = encode(quadrants(400, 300), ImageFormat::Png);
+    for (name, data) in [("animation", std::fs::read(gif).unwrap()), ("logo", logo)] {
+        let image = setup.image(&data).await;
+        assert_eq!(image.avif, None, "{name}");
+        assert!(avifs(&setup, &image.id).await.is_empty(), "{name}");
+
+        // 0.2 did not write down which these are
+        forget_avif(&setup, &image.id);
+        let Asset::Image(old) = setup.media.get(&image.id).await.unwrap() else { panic!() };
+        assert!(avifs(&setup, &image.id).await.is_empty(), "{name}");
+        let url = old.avif.unwrap().split(' ').next().unwrap().to_owned();
+        let (status, headers, _) = setup.fetch(&url, None).await;
+        assert_eq!(
+            (status, &headers[header::CONTENT_TYPE]),
+            (StatusCode::OK, &"image/webp".parse().unwrap())
+        );
+        assert_eq!(headers[header::CACHE_CONTROL], "public, max-age=31536000, immutable");
+    }
+
+    let off = setup_with(|mut config| {
+        config.avif = false;
+        config
+    })
+    .await;
+    let image = off.image(&photo(400, 300)).await;
+    assert_eq!(image.avif, None);
+    assert!(avifs(&off, &image.id).await.is_empty());
+    forget_avif(&off, &image.id);
+    assert_eq!(off.media.get(&image.id).await.unwrap(), Asset::Image(image));
+}
+
+/// Makes the description look as 0.2 wrote it.
+fn forget_avif(setup: &Setup, id: &str) {
+    let path = setup.dir.path().join(id).join("meta.json");
+    let mut meta: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert!(meta.as_object_mut().unwrap().remove("avif").is_some());
+    std::fs::write(path, meta.to_string()).unwrap();
+}
+
+#[tokio::test]
+async fn photos_of_an_earlier_version_get_avif_when_shown() {
+    let setup = setup().await;
+    let image = setup.image(&photo(400, 300)).await;
+    avifs(&setup, &image.id).await;
+    for name in ["320.avif", "400.avif"] {
+        std::fs::remove_file(setup.dir.path().join(&image.id).join(name)).unwrap();
+    }
+    forget_avif(&setup, &image.id);
+    // many visitors at once
+    let gets = (0..50).map(|_| setup.media.get(&image.id));
+    for asset in futures_util::future::join_all(gets).await {
+        assert!(matches!(asset.unwrap(), Asset::Image(_)));
+    }
+    assert_eq!(setup.media.get(&image.id).await.unwrap(), Asset::Image(image.clone()));
+    assert_eq!(avifs(&setup, &image.id).await, ["320.avif", "400.avif"]);
+}
+
+#[tokio::test]
+async fn interrupted_avif_is_continued_but_not_forever() {
+    let mut setup = setup().await;
+    let image = setup.image(&photo(400, 300)).await;
+    avifs(&setup, &image.id).await;
+    let file = setup.dir.path().join(&image.id).join("400.avif");
+    let pending = setup.dir.path().join("pending").join(&image.id);
+    for (tries, expected) in [(0, true), (2, true), (3, false)] {
+        std::fs::remove_file(&file).ok();
+        std::fs::write(&pending, ".".repeat(tries)).unwrap();
+        setup.media = Media::open(setup.dir.path()).await.unwrap();
+        avifs(&setup, &image.id).await;
+        assert_eq!(file.exists(), expected, "{tries}");
+    }
+}
+
+#[tokio::test]
+async fn a_photo_deleted_while_converting_stays_deleted() {
+    let setup = setup().await;
+    let first = setup.image(&photo(1300, 900)).await;
+    let second = setup.image(&photo(400, 300)).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    setup.media.delete(&first.id).await.unwrap();
+    // the queue goes on
+    assert_eq!(avifs(&setup, &second.id).await, ["320.avif", "400.avif"]);
+    assert!(!setup.dir.path().join(&first.id).exists());
+    assert_eq!(std::fs::read_dir(setup.dir.path().join("pending")).unwrap().count(), 0);
+}
+
 #[tokio::test]
 async fn animations_keep_moving() {
     let setup = setup().await;

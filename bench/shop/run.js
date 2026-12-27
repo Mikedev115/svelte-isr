@@ -63,6 +63,7 @@ async function visit(url) {
 
 async function measure(url, pid) {
 	for (let i = 0; i < 200 && (await visit(url)).status !== 200; i++) await sleep(100);
+	await photosAreReady(url);
 	const result = await browse(url);
 
 	// 64 visitors at once, for 8 seconds
@@ -102,6 +103,15 @@ async function measure(url, pid) {
 	result.okInOutage = outage.filter((status) => status === 200).length / outage.length;
 	await db('/up?is=true');
 	return result;
+}
+
+/** The others make their images in the build or on request, svelte-isr after the start. */
+async function photosAreReady(url) {
+	const html = await (await fetch(url)).text();
+	for (const file of new Set(html.match(/\/media\/[^ "]+\.avif/g))) {
+		// kept for a minute only: this is still WebP
+		while ((await fetch(url + file)).headers.get('cache-control') === 'public, max-age=60') await sleep(1000);
+	}
 }
 
 /** A phone on slow 4G: 1.6 Mbit/s, 150 ms, a processor four times slower. */

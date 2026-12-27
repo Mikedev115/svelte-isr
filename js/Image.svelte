@@ -6,23 +6,36 @@
 	 * priority: for the main image at the top of a page
 	 */
 	let { image, alt, sizes, priority = false, ...rest } = $props();
+	// "auto" uses the real width in the layout. It only works for lazy images.
+	const shown = $derived(sizes ?? (priority ? '100vw' : 'auto, 100vw'));
 </script>
 
-<!-- "auto" uses the real width in the layout. It only works for lazy images. -->
-<img
-	{...rest}
-	class={['svelte-isr-image', rest.class]}
-	loading={priority ? 'eager' : 'lazy'}
-	fetchpriority={priority ? 'high' : undefined}
-	decoding="async"
-	sizes={sizes ?? (priority ? '100vw' : 'auto, 100vw')}
-	srcset={image.srcset}
-	src={image.src}
-	width={image.width}
-	height={image.height}
-	{alt}
-	style:background-image={image.placeholder && `url("${image.placeholder}")`}
-/>
+{#snippet img()}
+	<img
+		{...rest}
+		class={['svelte-isr-image', rest.class]}
+		loading={priority ? 'eager' : 'lazy'}
+		fetchpriority={priority ? 'high' : undefined}
+		decoding="async"
+		sizes={shown}
+		srcset={image.srcset}
+		src={image.src}
+		width={image.width}
+		height={image.height}
+		{alt}
+		style:background-image={image.placeholder && `url("${image.placeholder}")`}
+	/>
+{/snippet}
+
+{#if image.avif}
+	<!-- no box of its own, so the image takes part in the layout as before -->
+	<picture style:display="contents">
+		<source type="image/avif" srcset={image.avif} sizes={shown} />
+		{@render img()}
+	</picture>
+{:else}
+	{@render img()}
+{/if}
 
 <style>
 	/* :where() has no weight, so any style of the page wins */

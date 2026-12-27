@@ -37,7 +37,7 @@ When the data changes, answer `X-Isr-Expire: products` and every page that uses 
 - **ISR** a hundred people arrive at once, the backend is asked once, and the page still opens when the backend is down.
 - **Long pages stay fast** mark the parts people click with `?island`: the browser gets scripts for those only, and `<Long>` lays out what is near the screen.
 - **CSS/JS** split per page, small CSS inlined, compressed at build time.
-- **Images and video** HEIC, PNG, TIFF and more become WebP at several sizes; video becomes MP4 with ffmpeg.
+- **Images and video** HEIC, PNG, TIFF and more become WebP and AVIF at several sizes; video becomes MP4 with ffmpeg.
 - **Everything else passes through** APIs, forms, cookies, redirects, WebSocket.
 - **Money and dates** in the visitor's language with `toLocaleString`, and `<html lang>` for each page.
 - **New versions** `dev` and `build` say when there is one, and how to update. [What changed](CHANGELOG.md)

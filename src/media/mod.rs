@@ -1,4 +1,4 @@
-//! Any image becomes WebP in several sizes, any video becomes MP4.
+//! Any image becomes WebP and AVIF in several sizes, any video becomes MP4.
 //!
 //! ```no_run
 //! # async fn example() -> Result<(), svelte_isr::media::Error> {
@@ -13,6 +13,7 @@
 //! Files are recognised by content, not by name. Originals are kept but never
 //! served, because phones write the place where a photo was taken into them.
 
+mod avif;
 mod ffmpeg;
 mod image;
 mod serve;
@@ -57,6 +58,9 @@ pub struct Config {
     pub image_quality: f32,
     /// Widths to make from each image, as far as the original reaches.
     pub image_widths: Vec<u32>,
+    /// Also make AVIF from photos, in the background: about 40% smaller,
+    /// but slow. Default true.
+    pub avif: bool,
     /// Longer videos are refused. Default 10 minutes.
     pub max_video_seconds: f64,
     /// Also make an AV1 version: a third smaller, but slow. Default true.
@@ -73,6 +77,7 @@ impl Config {
             max_pixels: 64_000_000,
             image_quality: 75.0,
             image_widths: vec![320, 640, 960, 1280, 1920, 2560],
+            avif: true,
             max_video_seconds: 600.0,
             av1: true,
             on_change: None,
@@ -116,6 +121,10 @@ pub struct Image {
     pub height: u32,
     pub src: String,
     pub srcset: String,
+    /// The same sizes as AVIF. Until those are made, the server answers with
+    /// WebP. `None` if there will be none, as for logos and animations.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avif: Option<String>,
     /// A tiny blurred version as a `data:` URL. `None` if the image has
     /// transparent parts, where it would show through.
     pub placeholder: Option<String>,
@@ -207,7 +216,8 @@ impl From<std::io::Error> for Error {
 #[derive(Clone)]
 pub struct Media {
     store: Arc<Store>,
-    queue: mpsc::UnboundedSender<String>,
+    videos: mpsc::UnboundedSender<String>,
+    photos: mpsc::UnboundedSender<String>,
 }
 
 struct Store {
@@ -217,7 +227,7 @@ struct Store {
 }
 
 impl Media {
-    /// Opens the folder, and continues converting videos that were interrupted.
+    /// Opens the folder, and continues what was interrupted.
     pub async fn open(dir: impl Into<PathBuf>) -> Result<Self, Error> {
         Self::with_config(Config::new(dir)).await
     }
@@ -235,19 +245,24 @@ impl Media {
         fs::create_dir_all(store.tmp()).await?;
         fs::create_dir_all(store.pending()).await?;
 
-        let (queue, jobs) = mpsc::unbounded_channel();
+        let (videos, video_jobs) = mpsc::unbounded_channel();
+        let (photos, photo_jobs) = mpsc::unbounded_channel();
         let mut pending = fs::read_dir(store.pending()).await?;
         while let Some(entry) = pending.next_entry().await? {
-            let _ = queue.send(entry.file_name().to_string_lossy().into_owned());
+            let id = entry.file_name().to_string_lossy().into_owned();
+            let is_photo = matches!(store.meta(&id).await, Ok(Meta::Image(_)));
+            let _ = if is_photo { &photos } else { &videos }.send(id);
         }
-        tokio::spawn(video::convert_all(store.clone(), jobs));
-        Ok(Self { store, queue })
+        tokio::spawn(video::convert_all(store.clone(), video_jobs));
+        tokio::spawn(avif::convert_all(store.clone(), photo_jobs));
+        Ok(Self { store, videos, photos })
     }
 
     /// Stores an upload, such as a `Field` of Axum's `Multipart`.
     ///
-    /// Images are complete when this returns. Videos have a poster and are
-    /// converted in the background, see [`VideoStatus`]. The same file always
+    /// Images can be shown when this returns, and get smaller files in the
+    /// background. Videos have a poster and are converted in the background, see
+    /// [`VideoStatus`]. The same file always
     /// gets the same id and is converted once.
     pub async fn save<S, E>(&self, upload: S) -> Result<Asset, Error>
     where
@@ -274,8 +289,11 @@ impl Media {
         };
         write_meta(staging.path(), &meta).await?;
 
-        let is_video = matches!(meta, Meta::Video(_));
-        if is_video {
+        let queue = match &meta {
+            Meta::Video(_) => Some(&self.videos),
+            Meta::Image(image) => image.wants_avif().then_some(&self.photos),
+        };
+        if queue.is_some() {
             fs::write(self.store.pending().join(&id), "").await?;
         }
         // The folder appears complete or not at all. If this fails because the
@@ -285,8 +303,8 @@ impl Media {
         if let (Err(error), Err(_)) = (renamed, &asset) {
             return Err(error.into());
         }
-        if is_video {
-            let _ = self.queue.send(id);
+        if let Some(queue) = queue {
+            let _ = queue.send(id);
         }
         asset
     }
@@ -306,7 +324,13 @@ impl Media {
     }
 
     pub async fn get(&self, id: &str) -> Result<Asset, Error> {
-        let meta = self.store.meta(id).await?;
+        let mut meta = self.store.meta(id).await?;
+        if let Meta::Image(image) = &mut meta
+            && self.store.config.avif
+            && self.store.upgrade(id, image).await
+        {
+            let _ = self.photos.send(id.to_owned());
+        }
         Ok(meta.describe(id, &self.store.config.url))
     }
 
@@ -345,7 +369,7 @@ impl Store {
         self.config.dir.join("tmp")
     }
 
-    /// Holds an empty file for each video that is not finished.
+    /// Holds a file for each video or photo that is not finished.
     fn pending(&self) -> PathBuf {
         self.config.dir.join("pending")
     }

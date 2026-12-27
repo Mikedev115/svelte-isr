@@ -14,6 +14,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let dir = args.next().ok_or("usage: convert <folder> <file>...")?;
     let mut config = Config::new(&dir);
     config.url = dir;
+    // made in the background, and this program ends before that
+    config.avif = false;
     let media = Media::with_config(config).await?;
     for file in args {
         let mut asset = media.save_file(&file).await?;

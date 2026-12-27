@@ -28,15 +28,24 @@ const FFMPEG_LIMIT: Duration = Duration::from_secs(120);
 pub(super) struct Meta {
     width: u32,
     height: u32,
-    widths: Vec<u32>,
+    pub widths: Vec<u32>,
     placeholder: Option<String>,
+    /// Whether there is AVIF, or will be. Missing in what 0.2 wrote.
+    #[serde(default)]
+    pub avif: Option<bool>,
 }
 
 impl Meta {
+    pub fn wants_avif(&self) -> bool {
+        self.avif == Some(true)
+    }
+
     pub fn describe(self, id: &str, url: &str) -> super::Image {
         let file = |width: &u32| format!("{url}/{id}/{width}.webp");
-        let srcset: Vec<_> =
-            self.widths.iter().map(|width| format!("{} {width}w", file(width))).collect();
+        let srcset = |format: &str| {
+            let files = self.widths.iter().map(|w| format!("{url}/{id}/{w}.{format} {w}w"));
+            files.collect::<Vec<_>>().join(", ")
+        };
         // for the few browsers and crawlers that ignore `srcset`
         let default = self.widths.iter().rfind(|width| **width <= 1280);
         super::Image {
@@ -44,7 +53,8 @@ impl Meta {
             width: self.width,
             height: self.height,
             src: file(default.unwrap_or(&self.widths[0])),
-            srcset: srcset.join(", "),
+            srcset: srcset("webp"),
+            avif: self.wants_avif().then(|| srcset("avif")),
             placeholder: self.placeholder,
         }
     }
@@ -88,20 +98,7 @@ impl Store {
         }
         let _permit = self.decoding.acquire().await.expect("never closed");
 
-        let mut data = fs::read(&original).await?;
-        let mut kind = kind;
-        if kind == Kind::Avif {
-            let png = dir.join("avif.png");
-            let args = Args::new()
-                .args(ffmpeg::input(&original, Input::Video))
-                .opts("-frames:v 1 -f image2 -c:v png")
-                .arg(&png);
-            ffmpeg::run("ffmpeg", args, FFMPEG_LIMIT).await?;
-            data = fs::read(&png).await?;
-            fs::remove_file(png).await?;
-            kind = Kind::Common(ImageFormat::Png);
-        }
-
+        let (kind, data) = read(kind, dir).await?;
         let config = self.config.clone();
         let out = dir.to_owned();
         let (meta, animated) = blocking(move || {
@@ -110,7 +107,7 @@ impl Store {
             if animated {
                 let width = picture.pixels.width();
                 std::fs::write(out.join(format!("{width}.webp")), &data)?;
-                return Ok((picture.meta(vec![width]), true));
+                return Ok((picture.meta(vec![width], false), true));
             }
             Ok((picture.write(&config, &out)?, false))
         })
@@ -130,6 +127,24 @@ impl Store {
     }
 }
 
+/// Reads the original as something that [`decode`] knows.
+pub(super) async fn read(kind: Kind, dir: &Path) -> Result<(Kind, Vec<u8>), Error> {
+    let original = dir.join(ORIGINAL);
+    if kind != Kind::Avif {
+        return Ok((kind, fs::read(&original).await?));
+    }
+    let png = dir.join("avif.png");
+    let args = Args::new()
+        .opts("-y")
+        .args(ffmpeg::input(&original, Input::Video))
+        .opts("-frames:v 1 -f image2 -c:v png")
+        .arg(&png);
+    ffmpeg::run("ffmpeg", args, FFMPEG_LIMIT).await?;
+    let data = fs::read(&png).await?;
+    fs::remove_file(png).await?;
+    Ok((Kind::Common(ImageFormat::Png), data))
+}
+
 /// Encodes a video frame that ffmpeg wrote as PNG.
 pub(super) async fn encode_poster(png: PathBuf, webp: PathBuf, quality: f32) -> Result<(), Error> {
     blocking(move || {
@@ -141,7 +156,7 @@ pub(super) async fn encode_poster(png: PathBuf, webp: PathBuf, quality: f32) -> 
     .await
 }
 
-async fn blocking<T: Send + 'static>(
+pub(super) async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, Error> + Send + 'static,
 ) -> Result<T, Error> {
     let result = tokio::task::spawn_blocking(move || {
@@ -155,7 +170,7 @@ async fn blocking<T: Send + 'static>(
 
 /// Gives the memory of decoded images back to the system. glibc otherwise keeps
 /// hundreds of megabytes for later, which is all there is on a small server.
-fn release_memory() {
+pub(super) fn release_memory() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     // SAFETY: takes no pointers, and may be called from any thread
     unsafe {
@@ -163,17 +178,17 @@ fn release_memory() {
     }
 }
 
-struct Picture {
+pub(super) struct Picture {
     /// Upright, 8 bits, either RGB or RGBA.
-    pixels: DynamicImage,
+    pub pixels: DynamicImage,
     /// The colour profile, unless it is plain sRGB. iPhones use a wider one,
     /// and without it their photos look pale.
-    profile: Option<Vec<u8>>,
+    pub profile: Option<Vec<u8>>,
     /// Few colours, such as a logo or a screenshot.
-    graphic: bool,
+    pub graphic: bool,
 }
 
-fn decode(kind: Kind, data: &[u8], max_pixels: u64) -> Result<Picture, Error> {
+pub(super) fn decode(kind: Kind, data: &[u8], max_pixels: u64) -> Result<Picture, Error> {
     let check = |width: u64, height: u64| match width.checked_mul(height) {
         Some(pixels) if pixels <= max_pixels => Ok(()),
         _ => Err(Error::TooLarge),
@@ -255,18 +270,25 @@ impl Picture {
                 job.join().unwrap_or(Err(Error::Broken("encoder crashed".into())))
             })
         })?;
-        Ok(self.meta(widths))
+        // sharp edges stay sharp in WebP without loss, and that is small already
+        Ok(self.meta(widths, config.avif && !self.graphic))
     }
 
-    fn meta(&self, widths: Vec<u32>) -> Meta {
+    fn meta(&self, widths: Vec<u32>, avif: bool) -> Meta {
         let placeholder = (!self.pixels.color().has_alpha())
             .then(|| self.resize(16))
             .map(|tiny| encoder(&tiny).encode(40.0))
             .map(|webp| format!("data:image/webp;base64,{}", STANDARD.encode(&*webp)));
-        Meta { width: self.pixels.width(), height: self.pixels.height(), widths, placeholder }
+        Meta {
+            width: self.pixels.width(),
+            height: self.pixels.height(),
+            widths,
+            placeholder,
+            avif: Some(avif),
+        }
     }
 
-    fn resize(&self, width: u32) -> DynamicImage {
+    pub fn resize(&self, width: u32) -> DynamicImage {
         if width >= self.pixels.width() {
             return self.pixels.clone();
         }
@@ -310,7 +332,7 @@ fn scaled(side: u32, to: u32, from: u32) -> u32 {
     scaled.max(1) as u32
 }
 
-fn is_animated(kind: Kind, data: &[u8]) -> bool {
+pub(super) fn is_animated(kind: Kind, data: &[u8]) -> bool {
     match kind {
         Kind::Common(ImageFormat::Gif) => GifDecoder::new(Cursor::new(data))
             .is_ok_and(|gif| gif.into_frames().take(2).filter(Result::is_ok).count() == 2),

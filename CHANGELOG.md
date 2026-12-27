@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **AVIF for photos.** They show as WebP at once, as before, and get AVIF files in the background: about 40% smaller at the same quality. Browsers that cannot read AVIF still get WebP. Photos that are already stored get theirs when a page shows them. Logos, screenshots and animations stay WebP.
+- `<Image>` now puts a photo in a `<picture>`. It has no box of its own, but a style such as `a > img` has to become `a img`.
+- Making AVIF takes about half a minute of one processor core for each large photo, and up to 230 MB of memory at that time. In Rust, `config.avif = false` turns it off.
+
 ## 0.2.1
 
 - `svelte-isr dev` and `svelte-isr build` say when there is a newer version, and how to get it. They ask GitHub once a day in each project, send nothing about you, and never install anything. They do not ask in CI or without a terminal, and `svelte-isr start` never does. `NO_UPDATE_NOTIFIER=1` turns it off.

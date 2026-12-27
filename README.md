@@ -37,12 +37,46 @@ When the data changes, answer `X-Isr-Expire: products` and every page that uses 
 - **ISR** a hundred people arrive at once, the backend is asked once, and the page still opens when the backend is down.
 - **Long pages stay fast** mark the parts people click with `?island`: the browser gets scripts for those only, and `<Long>` lays out what is near the screen.
 - **CSS/JS** split per page, small CSS inlined, compressed at build time.
-- **Images and video** HEIC, PNG, TIFF and more become WebP and AVIF at several sizes; video becomes MP4 with ffmpeg. It happens on the server, in a queue with limits, so uploads that arrive together do not use up the memory. All of it is off until you name a folder, and video, AVIF and AV1 can each be [left out](docs/5-media.md).
+- **Images and video** HEIC, PNG, TIFF and more become WebP and AVIF at several sizes; video becomes MP4 with ffmpeg. It happens on the server, in a queue with limits, so uploads that arrive together do not use up the memory. [Use all of it, a part, or none](#images-and-video-as-much-as-you-want).
 - **Everything else passes through** APIs, forms, cookies, redirects, WebSocket.
 - **Money and dates** in the visitor's language with `toLocaleString`, and `<html lang>` for each page.
 - **New versions** `dev` and `build` say when there is one, and how to update. [What changed](CHANGELOG.md)
 
 The server is a single program, written in Rust inside, and you never have to know or install Rust.
+
+## Images and video, as much as you want
+
+It is off until you name a folder. Without it nothing is converted, and ffmpeg is not needed.
+
+```js
+// vite.config.js
+export default svelteIsr({ media: 'media', mediaOff: ['video'] });
+```
+
+| You want | Write |
+|---|---|
+| None of it | leave `media` out |
+| All of it | `media: 'media'` |
+| Images only | `mediaOff: ['video']` |
+| Less work in the background | `mediaOff: ['avif', 'av1']` |
+
+On the server, without a new build:
+
+| Variable | Default | |
+|---|---|---|
+| `MEDIA_OFF` | from `vite.config.js` | what to leave out, such as `video,av1` |
+| `MEDIA_JOBS` | 2, or 1 with fewer than 4 cores | images converted at once |
+| `MEDIA_WAIT` | 30 | seconds an upload waits for its turn before it gets a 503 |
+
+Converting happens on the server, because anyone can send a file without going through your page. The visitor waits for the WebP files, or for the poster of a video; AVIF, H.264 and AV1 are made afterwards, one photo and one video at a time. [A form that shows the picture and the progress at once](docs/5-media.md)
+
+20 clips in 4K HDR sent at the same time, on 4 cores with 2 GB of memory, two runs each, with clips made by ffmpeg:
+
+| | 0.3.0 | before |
+|---|---|---|
+| Accepted | **17 and 17** | 0 and 4 |
+| Told to send it again (503) | 3 and 3 | – |
+| ffmpeg killed for lack of memory | **0** | 7 and 16 times |
 
 ## Numbers
 
